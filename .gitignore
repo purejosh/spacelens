@@ -6,6 +6,7 @@ dist-ssr/
 canopy-core/target/
 src-tauri/target/
 src-tauri/gen/
+installers/
 
 .DS_Store
 Thumbs.db

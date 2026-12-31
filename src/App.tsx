@@ -474,9 +474,17 @@ export function App() {
               {isTauriRuntime() ? 'NTFS MFT Active' : 'Preview Mode · NTFS MFT Engine Ready'}
             </span>
           ) : (
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                color: scanResult?.warning ? 'var(--cat-image)' : undefined,
+              }}
+              title={scanResult?.warning ?? 'Using parallel filesystem fallback'}
+            >
               <Info size={12} />
-              Parallel FS Fallback
+              {scanResult?.warning ? 'Fallback Mode (hover for reason)' : 'Parallel FS Fallback'}
             </span>
           )}
           {selectedNode && (

@@ -39,12 +39,28 @@ where
                     let Ok(ft) = item.file_type() else {
                         continue;
                     };
-                    if ft.is_symlink() {
+                    let is_dir = ft.is_dir();
+                    #[cfg(windows)]
+                    let skip_entry = {
+                        use std::os::windows::fs::MetadataExt;
+                        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+                        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                        match fs::symlink_metadata(&path) {
+                            Ok(sm) => {
+                                let attrs = sm.file_attributes();
+                                (attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+                                    && (attrs & FILE_ATTRIBUTE_DIRECTORY != 0)
+                            }
+                            Err(_) => ft.is_symlink(),
+                        }
+                    };
+                    #[cfg(not(windows))]
+                    let skip_entry = ft.is_symlink();
+                    if skip_entry {
                         continue;
                     }
-                    let id = next_id.fetch_add(1, Ordering::Relaxed);
                     let meta = item.metadata().ok();
-                    let is_dir = ft.is_dir();
+                    let id = next_id.fetch_add(1, Ordering::Relaxed);
                     let size = if is_dir {
                         0
                     } else {

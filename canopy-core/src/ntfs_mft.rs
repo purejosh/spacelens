@@ -10,9 +10,14 @@ use crate::models::{RawEntry, ScanProgress};
 
 /// NTFS attribute type identifiers.
 pub const ATTR_STANDARD_INFORMATION: u32 = 0x10;
+pub const ATTR_ATTRIBUTE_LIST: u32 = 0x20;
 pub const ATTR_FILE_NAME: u32 = 0x30;
 pub const ATTR_DATA: u32 = 0x80;
 pub const ATTR_END_MARKER: u32 = 0xFFFF_FFFF;
+
+/// Per the NTFS specification, Update Sequence Array (USA) fixups always operate
+/// on 512-byte strides regardless of the volume's physical sector size (e.g. 4K NVMe).
+pub const NTFS_USA_SECTOR_SIZE: usize = 512;
 
 /// Well-known NTFS MFT record indices.
 pub const MFT_RECORD_MFT: u64 = 0;
@@ -22,11 +27,35 @@ pub const MFT_RECORD_ROOT_DIR: u64 = 5;
 pub const RECORD_FLAG_IN_USE: u16 = 0x0001;
 pub const RECORD_FLAG_DIRECTORY: u16 = 0x0002;
 
+/// NTFS non-resident attribute header flags.
+const ATTR_FLAG_COMPRESSED: u16 = 0x0001;
+const ATTR_FLAG_SPARSE: u16 = 0x8000;
+
 /// NTFS filename namespaces (lower values are worse than Win32).
 pub const NAMESPACE_POSIX: u8 = 0;
 pub const NAMESPACE_WIN32: u8 = 1;
 pub const NAMESPACE_DOS: u8 = 2;
 pub const NAMESPACE_WIN32_AND_DOS: u8 = 3;
+
+/// Parsed contents of a single MFT `FILE` record — either a base record or an
+/// extension record whose attributes belong to a base record (common for large,
+/// fragmented game files and packages with `$ATTRIBUTE_LIST`).
+#[derive(Debug, Clone)]
+pub enum MftRecordPart {
+    Base {
+        record_id: u64,
+        is_dir: bool,
+        best_name: Option<(u8, u64, String)>,
+        modified_ms: u64,
+        unnamed_data: Option<(u64, u64)>, // (size, allocated)
+    },
+    Extension {
+        base_record_id: u64,
+        best_name: Option<(u8, u64, String)>,
+        modified_ms: u64,
+        unnamed_data: Option<(u64, u64)>, // (size, allocated)
+    },
+}
 
 /// A contiguous physical run of clusters on disk representing part of `$MFT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,8 +79,8 @@ pub fn ntfs_filetime_to_unix_ms(filetime: u64) -> u64 {
 /// Apply NTFS Update Sequence Array (USA) fixups to a raw FILE record buffer.
 ///
 /// NTFS writes a 16-bit update sequence number into the last two bytes of every
-/// 512-byte sector to detect torn writes; the original bytes are stored in the USA.
-pub fn apply_fixups(record: &mut [u8], sector_size: usize) -> Result<(), &'static str> {
+/// 512-byte stride to detect torn writes; the original bytes are stored in the USA.
+pub fn apply_fixups(record: &mut [u8], stride_size: usize) -> Result<(), &'static str> {
     if record.len() < 48 {
         return Err("MFT record shorter than header");
     }
@@ -72,7 +101,7 @@ pub fn apply_fixups(record: &mut [u8], sector_size: usize) -> Result<(), &'stati
     let num_sectors = usa_count - 1;
 
     for i in 0..num_sectors {
-        let sector_end = (i + 1) * sector_size;
+        let sector_end = (i + 1) * stride_size;
         if sector_end > record.len() {
             return Err("Fixup sector exceeds record length");
         }
@@ -159,6 +188,7 @@ pub fn parse_data_runs(bytes: &[u8]) -> Result<Vec<DataRun>, &'static str> {
 /// Extract `$MFT` physical data runs from record #0 (after fixups have been applied).
 pub fn extract_mft_data_runs(record0: &[u8]) -> Result<Vec<DataRun>, &'static str> {
     let mut offset = read_u16(record0, 0x14) as usize;
+    let mut saw_attr_list = false;
     while offset + 8 <= record0.len() {
         let attr_type = read_u32(record0, offset);
         if attr_type == ATTR_END_MARKER || attr_type == 0 {
@@ -170,8 +200,11 @@ pub fn extract_mft_data_runs(record0: &[u8]) -> Result<Vec<DataRun>, &'static st
         }
         let non_resident = record0[offset + 0x08] != 0;
         let name_len = record0[offset + 0x09];
+        if attr_type == ATTR_ATTRIBUTE_LIST {
+            saw_attr_list = true;
+        }
         if attr_type == ATTR_DATA && name_len == 0 && non_resident {
-            if attr_len < 0x40 {
+            if attr_len < 0x40 || offset + 0x40 > record0.len() {
                 return Err("Truncated non-resident $DATA header");
             }
             let run_offset = read_u16(record0, offset + 0x20) as usize;
@@ -182,12 +215,22 @@ pub fn extract_mft_data_runs(record0: &[u8]) -> Result<Vec<DataRun>, &'static st
         }
         offset += attr_len;
     }
-    Err("Unnamed non-resident $DATA attribute not found in record #0")
+    if saw_attr_list {
+        Err("$MFT uses an $ATTRIBUTE_LIST (heavily fragmented MFT); fell back to parallel directory scan")
+    } else {
+        Err("Unnamed non-resident $DATA attribute not found in record #0")
+    }
 }
 
-/// Parse a single fixed-up MFT `FILE` record into a compact [`RawEntry`].
-/// Returns `Ok(None)` for unused, deleted, or metadata-less records.
-pub fn parse_mft_record(record_id: u64, record: &[u8]) -> Result<Option<RawEntry>, &'static str> {
+/// Parse a single fixed-up MFT `FILE` record into a base or extension part.
+///
+/// Extension records (`base_ref != 0`) are returned as [`MftRecordPart::Extension`]
+/// so their `$DATA` (file size & allocated size), timestamps, and `$FILE_NAME`
+/// attributes can be merged back into the owning base record.
+pub fn parse_mft_record_part(
+    record_id: u64,
+    record: &[u8],
+) -> Result<Option<MftRecordPart>, &'static str> {
     if record.len() < 48 || &record[0..4] != b"FILE" {
         return Ok(None);
     }
@@ -196,20 +239,13 @@ pub fn parse_mft_record(record_id: u64, record: &[u8]) -> Result<Option<RawEntry
         return Ok(None);
     }
 
-    // If this is an extension record (base record reference != 0), skip standalone entry.
     let base_ref = read_u64(record, 0x20) & 0x0000_FFFF_FFFF_FFFF;
-    if base_ref != 0 {
-        return Ok(None);
-    }
-
     let is_dir = (flags & RECORD_FLAG_DIRECTORY) != 0;
     let mut offset = read_u16(record, 0x14) as usize;
 
     let mut best_name: Option<(u8, u64, String)> = None; // (priority, parent_id, name)
     let mut modified_ms: u64 = 0;
-    let mut size: u64 = 0;
-    let mut allocated: u64 = 0;
-    let mut saw_unnamed_data = false;
+    let mut unnamed_data: Option<(u64, u64)> = None; // (size, allocated)
 
     while offset + 8 <= record.len() {
         let attr_type = read_u32(record, offset);
@@ -256,19 +292,31 @@ pub fn parse_mft_record(record_id: u64, record: &[u8]) -> Result<Option<RawEntry
                     }
                 }
             }
-            ATTR_DATA if name_len == 0 && !saw_unnamed_data => {
-                saw_unnamed_data = true;
+            ATTR_DATA if name_len == 0 && unnamed_data.is_none() => {
                 if non_resident {
-                    if attr_len >= 0x38 {
+                    if attr_len >= 0x38 && offset + 0x38 <= record.len() {
                         let start_vcn = read_u64(record, offset + 0x10);
+                        // Only the first extent (starting_vcn == 0) holds the authoritative
+                        // logical file size and total allocated/compressed size.
                         if start_vcn == 0 {
-                            allocated = read_u64(record, offset + 0x28);
-                            size = read_u64(record, offset + 0x30);
+                            let attr_flags = read_u16(record, offset + 0x0C);
+                            let comp_unit = read_u16(record, offset + 0x22);
+                            let is_compressed_or_sparse = (attr_flags & ATTR_FLAG_SPARSE) != 0
+                                || ((attr_flags & ATTR_FLAG_COMPRESSED) != 0 && comp_unit > 0);
+                            let allocated = if is_compressed_or_sparse
+                                && attr_len >= 0x48
+                                && offset + 0x48 <= record.len()
+                            {
+                                read_u64(record, offset + 0x40)
+                            } else {
+                                read_u64(record, offset + 0x28)
+                            };
+                            let size = read_u64(record, offset + 0x30);
+                            unnamed_data = Some((size, allocated));
                         }
                     }
                 } else if let Some(val) = resident_value(record, offset, attr_len) {
-                    size = val.len() as u64;
-                    allocated = 0; // Stored inline inside the MFT record.
+                    unnamed_data = Some((val.len() as u64, 0));
                 }
             }
             _ => {}
@@ -277,24 +325,136 @@ pub fn parse_mft_record(record_id: u64, record: &[u8]) -> Result<Option<RawEntry
         offset += attr_len;
     }
 
-    let Some((_, parent_id, name)) = best_name else {
-        return Ok(None);
-    };
+    if base_ref != 0 {
+        // Skip internal NTFS metadata extensions ($MFT, $LogFile, etc.) except root.
+        if base_ref < 24 && base_ref != MFT_RECORD_ROOT_DIR {
+            return Ok(None);
+        }
+        if best_name.is_none() && unnamed_data.is_none() && modified_ms == 0 {
+            return Ok(None);
+        }
+        return Ok(Some(MftRecordPart::Extension {
+            base_record_id: base_ref,
+            best_name,
+            modified_ms,
+            unnamed_data,
+        }));
+    }
 
     // Hide NTFS internal metadata files ($MFT, $LogFile, $Bitmap, etc.) except root dir.
     if record_id < 24 && record_id != MFT_RECORD_ROOT_DIR {
         return Ok(None);
     }
 
-    Ok(Some(RawEntry {
+    Ok(Some(MftRecordPart::Base {
         record_id,
-        parent_id,
-        name,
         is_dir,
-        size: if is_dir { 0 } else { size },
-        allocated: if is_dir { 0 } else { allocated },
-        modified: modified_ms,
+        best_name,
+        modified_ms,
+        unnamed_data,
     }))
+}
+
+/// Merge parsed base and extension MFT records into finalized [`RawEntry`] items.
+///
+/// For heavily fragmented files (like large AAA game archives) or files with many
+/// attributes, `$DATA` (`start_vcn == 0`) or `$FILE_NAME` often lives inside one or
+/// more extension records. This O(n) pass restores every file's true size and name.
+pub fn assemble_mft_entries(parts: Vec<MftRecordPart>) -> Vec<RawEntry> {
+    use std::collections::HashMap;
+
+    struct Accumulator {
+        is_dir: bool,
+        best_name: Option<(u8, u64, String)>,
+        modified_ms: u64,
+        unnamed_data: Option<(u64, u64)>,
+    }
+
+    let mut by_id: HashMap<u64, Accumulator> = HashMap::with_capacity(parts.len());
+    let mut extensions = Vec::new();
+
+    for part in parts {
+        match part {
+            MftRecordPart::Base {
+                record_id,
+                is_dir,
+                best_name,
+                modified_ms,
+                unnamed_data,
+            } => {
+                by_id.insert(
+                    record_id,
+                    Accumulator {
+                        is_dir,
+                        best_name,
+                        modified_ms,
+                        unnamed_data,
+                    },
+                );
+            }
+            MftRecordPart::Extension {
+                base_record_id,
+                best_name,
+                modified_ms,
+                unnamed_data,
+            } => {
+                extensions.push((base_record_id, best_name, modified_ms, unnamed_data));
+            }
+        }
+    }
+
+    for (base_id, ext_name, ext_mod, ext_data) in extensions {
+        if let Some(acc) = by_id.get_mut(&base_id) {
+            if let Some((prio, parent_id, name)) = ext_name {
+                let take = match &acc.best_name {
+                    None => true,
+                    Some((cur_prio, _, _)) => prio > *cur_prio,
+                };
+                if take {
+                    acc.best_name = Some((prio, parent_id, name));
+                }
+            }
+            if ext_mod > acc.modified_ms {
+                acc.modified_ms = ext_mod;
+            }
+            if acc.unnamed_data.is_none() {
+                if let Some(data) = ext_data {
+                    acc.unnamed_data = Some(data);
+                }
+            }
+        }
+    }
+
+    let mut entries = Vec::with_capacity(by_id.len());
+    for (record_id, acc) in by_id {
+        let Some((_, parent_id, name)) = acc.best_name else {
+            continue;
+        };
+        let (size, allocated) = if acc.is_dir {
+            (0, 0)
+        } else {
+            acc.unnamed_data.unwrap_or((0, 0))
+        };
+        entries.push(RawEntry {
+            record_id,
+            parent_id,
+            name,
+            is_dir: acc.is_dir,
+            size,
+            allocated,
+            modified: acc.modified_ms,
+        });
+    }
+
+    entries
+}
+
+/// Convenience wrapper for parsing a single standalone base MFT record.
+pub fn parse_mft_record(record_id: u64, record: &[u8]) -> Result<Option<RawEntry>, &'static str> {
+    let Some(part) = parse_mft_record_part(record_id, record)? else {
+        return Ok(None);
+    };
+    Ok(assemble_mft_entries(vec![part]).into_iter().next())
 }
 
 fn namespace_priority(ns: u8) -> u8 {
@@ -360,7 +520,7 @@ where
     use std::mem::{size_of, zeroed};
     use std::os::windows::ffi::OsStrExt;
     use std::time::Instant;
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, ReadFile, SetFilePointerEx, FILE_BEGIN, FILE_FLAG_SEQUENTIAL_SCAN,
         FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -389,8 +549,9 @@ where
     };
 
     if handle == INVALID_HANDLE_VALUE {
+        let code = unsafe { GetLastError() };
         return Err(format!(
-            "Could not open raw NTFS volume {device_path}. Run Canopy as Administrator for instant MFT scanning."
+            "Could not open raw NTFS volume {device_path} (Win32 error {code}). Run Canopy as Administrator for instant MFT scanning."
         ));
     }
 
@@ -419,61 +580,79 @@ where
         )
     };
     if ok == 0 {
-        return Err(format!("FSCTL_GET_NTFS_VOLUME_DATA failed for {device_path}"));
+        let code = unsafe { GetLastError() };
+        return Err(format!(
+            "FSCTL_GET_NTFS_VOLUME_DATA failed for {device_path} (Win32 error {code})"
+        ));
     }
 
-    let sector_size = vol_data.BytesPerSector as usize;
+    let sector_size = (vol_data.BytesPerSector as usize).max(NTFS_USA_SECTOR_SIZE);
     let cluster_size = vol_data.BytesPerCluster as u64;
     let record_size = vol_data.BytesPerFileRecordSegment as usize;
     let mft_start_byte = vol_data.MftStartLcn as u64 * cluster_size;
     let mft_valid_len = vol_data.MftValidDataLength as u64;
-    let estimated_records = mft_valid_len / record_size as u64;
 
     // Read MFT record #0 to discover all fragmented extents (data runs) of $MFT.
-    let mut record0 = vec![0u8; record_size];
+    let read_size0 = ((record_size + sector_size - 1) / sector_size) * sector_size;
+    let mut record0 = vec![0u8; read_size0];
     unsafe {
         let mut new_pos: i64 = 0;
         if SetFilePointerEx(handle, mft_start_byte as i64, &mut new_pos, FILE_BEGIN) == 0 {
-            return Err("Failed to seek to $MFT start".into());
+            let code = GetLastError();
+            return Err(format!("Failed to seek to $MFT start (Win32 error {code})"));
         }
         let mut read_bytes: u32 = 0;
         if ReadFile(
             handle,
             record0.as_mut_ptr() as *mut _,
-            record_size as u32,
+            read_size0 as u32,
             &mut read_bytes,
             std::ptr::null_mut(),
         ) == 0
         {
-            return Err("Failed to read $MFT record #0".into());
+            let code = GetLastError();
+            return Err(format!("Failed to read $MFT record #0 (Win32 error {code})"));
         }
     }
 
-    apply_fixups(&mut record0, sector_size).map_err(|e| e.to_string())?;
-    let runs = extract_mft_data_runs(&record0).map_err(|e| e.to_string())?;
+    let rec0 = &mut record0[..record_size];
+    apply_fixups(rec0, NTFS_USA_SECTOR_SIZE).map_err(|e| e.to_string())?;
+    let runs = extract_mft_data_runs(rec0).map_err(|e| e.to_string())?;
+
+    let total_run_bytes: u64 = runs.iter().map(|r| r.cluster_count * cluster_size).sum();
+    let effective_mft_len = if mft_valid_len > 0 {
+        mft_valid_len
+    } else {
+        total_run_bytes
+    };
+    let estimated_records = effective_mft_len / record_size as u64;
 
     const CHUNK_BYTES: usize = 4 * 1024 * 1024; // 4 MiB sequential aligned reads
     let chunk_size = (CHUNK_BYTES / record_size) * record_size;
     let mut buffer = vec![0u8; chunk_size];
 
-    let mut entries = Vec::with_capacity((estimated_records as usize).min(2_000_000));
+    let mut parts = Vec::with_capacity((estimated_records as usize).min(2_000_000));
     let mut record_id: u64 = 0;
     let mut bytes_processed: u64 = 0;
 
     for run in runs {
+        if bytes_processed >= effective_mft_len {
+            break;
+        }
         let run_bytes = run.cluster_count * cluster_size;
         let Some(lcn) = run.lcn else {
             record_id += run_bytes / record_size as u64;
+            bytes_processed += run_bytes;
             continue;
         };
 
         let mut remaining = run_bytes;
         let mut disk_offset = lcn * cluster_size;
 
-        while remaining > 0 && bytes_processed < mft_valid_len {
+        while remaining > 0 && bytes_processed < effective_mft_len {
             let to_read = remaining
                 .min(chunk_size as u64)
-                .min(mft_valid_len - bytes_processed) as usize;
+                .min(effective_mft_len - bytes_processed) as usize;
             let aligned_read = ((to_read + sector_size - 1) / sector_size) * sector_size;
             let read_len = aligned_read.min(buffer.len());
 
@@ -495,22 +674,26 @@ where
                     break;
                 }
                 let usable = (actual as usize).min(to_read);
-                for chunk in buffer[..usable].chunks_exact_mut(record_size) {
-                    if apply_fixups(chunk, sector_size).is_ok() {
-                        if let Ok(Some(entry)) = parse_mft_record(record_id, chunk) {
-                            entries.push(entry);
+                let processed = (usable / record_size) * record_size;
+                if processed == 0 {
+                    break;
+                }
+                for chunk in buffer[..processed].chunks_exact_mut(record_size) {
+                    if apply_fixups(chunk, NTFS_USA_SECTOR_SIZE).is_ok() {
+                        if let Ok(Some(part)) = parse_mft_record_part(record_id, chunk) {
+                            parts.push(part);
                         }
                     }
                     record_id += 1;
                 }
-                bytes_processed += usable as u64;
-                disk_offset += usable as u64;
-                remaining = remaining.saturating_sub(usable as u64);
+                bytes_processed += processed as u64;
+                disk_offset += processed as u64;
+                remaining = remaining.saturating_sub(processed as u64);
             }
 
             if record_id % 32_768 == 0 {
                 let pct = if estimated_records > 0 {
-                    ((record_id as f32 / estimated_records as f32) * 100.0).min(98.0)
+                    ((record_id as f32 / estimated_records as f32) * 100.0).min(96.0)
                 } else {
                     0.0
                 };
@@ -525,7 +708,7 @@ where
         }
     }
 
-    Ok(entries)
+    Ok(assemble_mft_entries(parts))
 }
 
 /// Non-Windows stub returning an informative error so the caller uses the parallel fallback.
@@ -642,5 +825,96 @@ mod tests {
         // 2025-01-01T00:00:00Z = 1735689600 seconds
         let ft = 116_444_736_000_000_000u64 + 1_735_689_600u64 * 10_000_000;
         assert_eq!(ntfs_filetime_to_unix_ms(ft), 1_735_689_600_000);
+    }
+
+    fn make_base_header(flags: u16, base_ref: u64) -> Vec<u8> {
+        let mut rec = vec![0u8; 1024];
+        rec[0..4].copy_from_slice(b"FILE");
+        rec[0x14..0x16].copy_from_slice(&0x38u16.to_le_bytes());
+        rec[0x16..0x18].copy_from_slice(&flags.to_le_bytes());
+        rec[0x20..0x28].copy_from_slice(&base_ref.to_le_bytes());
+        rec
+    }
+
+    fn push_file_name_attr(rec: &mut [u8], off: usize, parent_id: u64, name: &str) -> usize {
+        let name_utf16: Vec<u16> = name.encode_utf16().collect();
+        let val_len = 0x42 + name_utf16.len() * 2;
+        let attr_len = (0x18 + val_len + 7) & !7;
+        rec[off..off + 4].copy_from_slice(&ATTR_FILE_NAME.to_le_bytes());
+        rec[off + 4..off + 8].copy_from_slice(&(attr_len as u32).to_le_bytes());
+        rec[off + 0x10..off + 0x14].copy_from_slice(&(val_len as u32).to_le_bytes());
+        rec[off + 0x14..off + 0x16].copy_from_slice(&0x18u16.to_le_bytes());
+        let val = off + 0x18;
+        rec[val..val + 8].copy_from_slice(&parent_id.to_le_bytes());
+        rec[val + 0x40] = name_utf16.len() as u8;
+        rec[val + 0x41] = NAMESPACE_WIN32;
+        for (i, ch) in name_utf16.iter().enumerate() {
+            rec[val + 0x42 + i * 2..val + 0x44 + i * 2].copy_from_slice(&ch.to_le_bytes());
+        }
+        off + attr_len
+    }
+
+    #[test]
+    fn merges_fragmented_file_size_from_extension_record() {
+        // Base record #100 has $FILE_NAME only (simulating a heavily fragmented AAA game archive)
+        let mut base = make_base_header(RECORD_FLAG_IN_USE, 0);
+        let off = push_file_name_attr(&mut base, 0x38, 5, "fh6_world.zip");
+        base[off..off + 4].copy_from_slice(&ATTR_END_MARKER.to_le_bytes());
+
+        // Extension record #205 points back to base #100 and holds the non-resident $DATA
+        let mut ext = make_base_header(RECORD_FLAG_IN_USE, 100);
+        let mut eoff = 0x38usize;
+        // First insert a continuation extent (start_vcn > 0) to confirm it does not lock out start_vcn == 0
+        ext[eoff..eoff + 4].copy_from_slice(&ATTR_DATA.to_le_bytes());
+        ext[eoff + 4..eoff + 8].copy_from_slice(&0x40u32.to_le_bytes());
+        ext[eoff + 0x08] = 1;
+        ext[eoff + 0x10..eoff + 0x18].copy_from_slice(&4096u64.to_le_bytes());
+        eoff += 0x40;
+
+        // Authoritative first extent (start_vcn == 0): 83.2 GiB
+        let size_bytes = 89_335_319_756u64;
+        let alloc_bytes = 89_335_320_576u64;
+        ext[eoff..eoff + 4].copy_from_slice(&ATTR_DATA.to_le_bytes());
+        ext[eoff + 4..eoff + 8].copy_from_slice(&0x40u32.to_le_bytes());
+        ext[eoff + 0x08] = 1;
+        ext[eoff + 0x10..eoff + 0x18].copy_from_slice(&0u64.to_le_bytes());
+        ext[eoff + 0x28..eoff + 0x30].copy_from_slice(&alloc_bytes.to_le_bytes());
+        ext[eoff + 0x30..eoff + 0x38].copy_from_slice(&size_bytes.to_le_bytes());
+        eoff += 0x40;
+        ext[eoff..eoff + 4].copy_from_slice(&ATTR_END_MARKER.to_le_bytes());
+
+        let base_part = parse_mft_record_part(100, &base)
+            .expect("base ok")
+            .expect("base present");
+        let ext_part = parse_mft_record_part(205, &ext)
+            .expect("ext ok")
+            .expect("ext present");
+
+        let merged = assemble_mft_entries(vec![base_part, ext_part]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].name, "fh6_world.zip");
+        assert_eq!(merged[0].size, size_bytes);
+        assert_eq!(merged[0].allocated, alloc_bytes);
+    }
+
+    #[test]
+    fn reads_compressed_size_for_allocated_while_preserving_logical_size() {
+        let mut rec = make_base_header(RECORD_FLAG_IN_USE, 0);
+        let mut off = push_file_name_attr(&mut rec, 0x38, 5, "sparse.bin");
+        rec[off..off + 4].copy_from_slice(&ATTR_DATA.to_le_bytes());
+        rec[off + 4..off + 8].copy_from_slice(&0x48u32.to_le_bytes());
+        rec[off + 0x08] = 1; // non-resident
+        rec[off + 0x0C..off + 0x0E].copy_from_slice(&ATTR_FLAG_SPARSE.to_le_bytes());
+        rec[off + 0x28..off + 0x30].copy_from_slice(&(10_000_000u64).to_le_bytes());
+        rec[off + 0x30..off + 0x38].copy_from_slice(&(10_000_000u64).to_le_bytes());
+        rec[off + 0x40..off + 0x48].copy_from_slice(&(2_000_000u64).to_le_bytes()); // compressed/on-disk
+        off += 0x48;
+        rec[off..off + 4].copy_from_slice(&ATTR_END_MARKER.to_le_bytes());
+
+        let parsed = parse_mft_record(77, &rec)
+            .expect("ok")
+            .expect("present");
+        assert_eq!(parsed.size, 10_000_000);
+        assert_eq!(parsed.allocated, 2_000_000);
     }
 }
