@@ -1,0 +1,18 @@
+[package]
+name = "canopy"
+version = "0.1.0"
+edition = "2021"
+description = "Canopy — A fast, modern, frosted-glass disk space analyzer powered by NTFS MFT"
+
+[lib]
+name = "canopy_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+canopy-core = { path = "../canopy-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }

@@ -1,0 +1,100 @@
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Instant, UNIX_EPOCH};
+
+use rayon::prelude::*;
+
+use crate::models::{RawEntry, ScanProgress};
+
+/// Fast parallel directory walker used when direct NTFS MFT access is unavailable
+/// (non-NTFS drives, network shares, non-elevated Windows runs, or Unix dev hosts).
+pub fn scan_path_parallel<F>(root: &Path, mut on_progress: F) -> Result<Vec<RawEntry>, String>
+where
+    F: FnMut(ScanProgress),
+{
+    if !root.exists() {
+        return Err(format!("Path does not exist: {}", root.display()));
+    }
+
+    let start = Instant::now();
+    let next_id = AtomicU64::new(1);
+    let mut entries = Vec::with_capacity(16_384);
+    let mut current_level: Vec<(u64, std::path::PathBuf)> = vec![(0, root.to_path_buf())];
+
+    while !current_level.is_empty() {
+        let level_results: Vec<(Vec<RawEntry>, Vec<(u64, std::path::PathBuf)>)> = current_level
+            .par_iter()
+            .map(|(parent_id, dir_path)| {
+                let mut local_entries = Vec::new();
+                let mut next_dirs = Vec::new();
+
+                let Ok(read_dir) = fs::read_dir(dir_path) else {
+                    return (local_entries, next_dirs);
+                };
+
+                for item in read_dir.flatten() {
+                    let path = item.path();
+                    let name = item.file_name().to_string_lossy().into_owned();
+                    let Ok(ft) = item.file_type() else {
+                        continue;
+                    };
+                    if ft.is_symlink() {
+                        continue;
+                    }
+                    let id = next_id.fetch_add(1, Ordering::Relaxed);
+                    let meta = item.metadata().ok();
+                    let is_dir = ft.is_dir();
+                    let size = if is_dir {
+                        0
+                    } else {
+                        meta.as_ref().map(|m| m.len()).unwrap_or(0)
+                    };
+                    let allocated = if is_dir {
+                        0
+                    } else {
+                        ((size + 4095) / 4096) * 4096
+                    };
+                    let modified = meta
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+
+                    local_entries.push(RawEntry {
+                        record_id: id,
+                        parent_id: *parent_id,
+                        name,
+                        is_dir,
+                        size,
+                        allocated,
+                        modified,
+                    });
+
+                    if is_dir {
+                        next_dirs.push((id, path));
+                    }
+                }
+
+                (local_entries, next_dirs)
+            })
+            .collect();
+
+        let mut next_level = Vec::new();
+        for (mut local, mut subdirs) in level_results {
+            entries.append(&mut local);
+            next_level.append(&mut subdirs);
+        }
+        current_level = next_level;
+
+        on_progress(ScanProgress {
+            phase: "Scanning directories".into(),
+            records_scanned: entries.len() as u64,
+            total_records_estimate: None,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+            percent: 0.0,
+        });
+    }
+
+    Ok(entries)
+}

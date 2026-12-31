@@ -1,0 +1,646 @@
+//! Direct NTFS Master File Table (MFT) reader for blazing-fast Windows disk scanning.
+//!
+//! The pure binary parsing functions ([`apply_fixups`], [`parse_data_runs`],
+//! [`parse_mft_record`], [`ntfs_filetime_to_unix_ms`]) have zero OS dependencies and
+//! are unit-tested on all platforms. The raw Win32 volume reader is compiled under
+//! `#[cfg(windows)]` and uses `FSCTL_GET_NTFS_VOLUME_DATA` plus 4 MiB sequential reads
+//! across `$MFT` data runs—mirroring WizTree's core scanning technique.
+
+use crate::models::{RawEntry, ScanProgress};
+
+/// NTFS attribute type identifiers.
+pub const ATTR_STANDARD_INFORMATION: u32 = 0x10;
+pub const ATTR_FILE_NAME: u32 = 0x30;
+pub const ATTR_DATA: u32 = 0x80;
+pub const ATTR_END_MARKER: u32 = 0xFFFF_FFFF;
+
+/// Well-known NTFS MFT record indices.
+pub const MFT_RECORD_MFT: u64 = 0;
+pub const MFT_RECORD_ROOT_DIR: u64 = 5;
+
+/// FILE record header flags.
+pub const RECORD_FLAG_IN_USE: u16 = 0x0001;
+pub const RECORD_FLAG_DIRECTORY: u16 = 0x0002;
+
+/// NTFS filename namespaces (lower values are worse than Win32).
+pub const NAMESPACE_POSIX: u8 = 0;
+pub const NAMESPACE_WIN32: u8 = 1;
+pub const NAMESPACE_DOS: u8 = 2;
+pub const NAMESPACE_WIN32_AND_DOS: u8 = 3;
+
+/// A contiguous physical run of clusters on disk representing part of `$MFT`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DataRun {
+    /// Absolute Logical Cluster Number (LCN) on the volume, or `None` for a sparse run.
+    pub lcn: Option<u64>,
+    /// Number of contiguous clusters in this run.
+    pub cluster_count: u64,
+}
+
+/// Convert a 64-bit Windows FILETIME (100ns ticks since 1601-01-01) to Unix epoch milliseconds.
+pub fn ntfs_filetime_to_unix_ms(filetime: u64) -> u64 {
+    const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+    if filetime <= EPOCH_DIFF_100NS {
+        0
+    } else {
+        (filetime - EPOCH_DIFF_100NS) / 10_000
+    }
+}
+
+/// Apply NTFS Update Sequence Array (USA) fixups to a raw FILE record buffer.
+///
+/// NTFS writes a 16-bit update sequence number into the last two bytes of every
+/// 512-byte sector to detect torn writes; the original bytes are stored in the USA.
+pub fn apply_fixups(record: &mut [u8], sector_size: usize) -> Result<(), &'static str> {
+    if record.len() < 48 {
+        return Err("MFT record shorter than header");
+    }
+    if &record[0..4] != b"FILE" {
+        return Err("Invalid FILE record signature");
+    }
+
+    let usa_offset = read_u16(record, 0x04) as usize;
+    let usa_count = read_u16(record, 0x06) as usize;
+    if usa_count < 2 {
+        return Err("Invalid USA entry count");
+    }
+    if usa_offset + usa_count * 2 > record.len() {
+        return Err("USA extends beyond record bounds");
+    }
+
+    let usn = [record[usa_offset], record[usa_offset + 1]];
+    let num_sectors = usa_count - 1;
+
+    for i in 0..num_sectors {
+        let sector_end = (i + 1) * sector_size;
+        if sector_end > record.len() {
+            return Err("Fixup sector exceeds record length");
+        }
+        let fixup_pos = sector_end - 2;
+        if record[fixup_pos] != usn[0] || record[fixup_pos + 1] != usn[1] {
+            return Err("Torn write detected (USN mismatch)");
+        }
+        let orig_offset = usa_offset + 2 + i * 2;
+        record[fixup_pos] = record[orig_offset];
+        record[fixup_pos + 1] = record[orig_offset + 1];
+    }
+
+    Ok(())
+}
+
+/// Decode NTFS non-resident attribute data runs into physical `(lcn, cluster_count)` extents.
+pub fn parse_data_runs(bytes: &[u8]) -> Result<Vec<DataRun>, &'static str> {
+    let mut runs = Vec::new();
+    let mut pos = 0usize;
+    let mut current_lcn: i64 = 0;
+
+    while pos < bytes.len() {
+        let header = bytes[pos];
+        pos += 1;
+        if header == 0x00 {
+            break;
+        }
+
+        let len_size = (header & 0x0F) as usize;
+        let offset_size = ((header >> 4) & 0x0F) as usize;
+        if len_size == 0 || len_size > 8 || offset_size > 8 {
+            return Err("Malformed data run header size");
+        }
+        if pos + len_size + offset_size > bytes.len() {
+            return Err("Truncated data run stream");
+        }
+
+        // Cluster count is unsigned little-endian.
+        let mut cluster_count: u64 = 0;
+        for i in 0..len_size {
+            cluster_count |= (bytes[pos + i] as u64) << (i * 8);
+        }
+        pos += len_size;
+
+        // Offset is signed little-endian delta relative to the previous LCN.
+        if offset_size == 0 {
+            runs.push(DataRun {
+                lcn: None,
+                cluster_count,
+            });
+        } else {
+            let mut raw_delta: u64 = 0;
+            for i in 0..offset_size {
+                raw_delta |= (bytes[pos + i] as u64) << (i * 8);
+            }
+            pos += offset_size;
+
+            // Sign-extend based on the highest byte of the delta.
+            let sign_bit = 1u64 << (offset_size * 8 - 1);
+            let delta: i64 = if raw_delta & sign_bit != 0 {
+                let mask = !((1u64 << (offset_size * 8)) - 1);
+                (raw_delta | mask) as i64
+            } else {
+                raw_delta as i64
+            };
+
+            current_lcn = current_lcn
+                .checked_add(delta)
+                .ok_or("Data run LCN overflow")?;
+            if current_lcn < 0 {
+                return Err("Negative LCN encountered");
+            }
+
+            runs.push(DataRun {
+                lcn: Some(current_lcn as u64),
+                cluster_count,
+            });
+        }
+    }
+
+    Ok(runs)
+}
+
+/// Extract `$MFT` physical data runs from record #0 (after fixups have been applied).
+pub fn extract_mft_data_runs(record0: &[u8]) -> Result<Vec<DataRun>, &'static str> {
+    let mut offset = read_u16(record0, 0x14) as usize;
+    while offset + 8 <= record0.len() {
+        let attr_type = read_u32(record0, offset);
+        if attr_type == ATTR_END_MARKER || attr_type == 0 {
+            break;
+        }
+        let attr_len = read_u32(record0, offset + 4) as usize;
+        if attr_len < 16 || offset + attr_len > record0.len() {
+            break;
+        }
+        let non_resident = record0[offset + 0x08] != 0;
+        let name_len = record0[offset + 0x09];
+        if attr_type == ATTR_DATA && name_len == 0 && non_resident {
+            if attr_len < 0x40 {
+                return Err("Truncated non-resident $DATA header");
+            }
+            let run_offset = read_u16(record0, offset + 0x20) as usize;
+            if offset + run_offset >= offset + attr_len {
+                return Err("Invalid data run offset in $MFT");
+            }
+            return parse_data_runs(&record0[offset + run_offset..offset + attr_len]);
+        }
+        offset += attr_len;
+    }
+    Err("Unnamed non-resident $DATA attribute not found in record #0")
+}
+
+/// Parse a single fixed-up MFT `FILE` record into a compact [`RawEntry`].
+/// Returns `Ok(None)` for unused, deleted, or metadata-less records.
+pub fn parse_mft_record(record_id: u64, record: &[u8]) -> Result<Option<RawEntry>, &'static str> {
+    if record.len() < 48 || &record[0..4] != b"FILE" {
+        return Ok(None);
+    }
+    let flags = read_u16(record, 0x16);
+    if flags & RECORD_FLAG_IN_USE == 0 {
+        return Ok(None);
+    }
+
+    // If this is an extension record (base record reference != 0), skip standalone entry.
+    let base_ref = read_u64(record, 0x20) & 0x0000_FFFF_FFFF_FFFF;
+    if base_ref != 0 {
+        return Ok(None);
+    }
+
+    let is_dir = (flags & RECORD_FLAG_DIRECTORY) != 0;
+    let mut offset = read_u16(record, 0x14) as usize;
+
+    let mut best_name: Option<(u8, u64, String)> = None; // (priority, parent_id, name)
+    let mut modified_ms: u64 = 0;
+    let mut size: u64 = 0;
+    let mut allocated: u64 = 0;
+    let mut saw_unnamed_data = false;
+
+    while offset + 8 <= record.len() {
+        let attr_type = read_u32(record, offset);
+        if attr_type == ATTR_END_MARKER || attr_type == 0 {
+            break;
+        }
+        let attr_len = read_u32(record, offset + 4) as usize;
+        if attr_len < 16 || offset + attr_len > record.len() {
+            break;
+        }
+        let non_resident = record[offset + 0x08] != 0;
+        let name_len = record[offset + 0x09];
+
+        match attr_type {
+            ATTR_STANDARD_INFORMATION if !non_resident => {
+                if let Some(val) = resident_value(record, offset, attr_len) {
+                    if val.len() >= 24 {
+                        modified_ms = ntfs_filetime_to_unix_ms(read_u64(val, 0x08));
+                    }
+                }
+            }
+            ATTR_FILE_NAME if !non_resident => {
+                if let Some(val) = resident_value(record, offset, attr_len) {
+                    if val.len() >= 66 {
+                        let parent_id = read_u64(val, 0x00) & 0x0000_FFFF_FFFF_FFFF;
+                        let fn_name_len = val[0x40] as usize;
+                        let namespace = val[0x41];
+                        let name_bytes_end = 0x42 + fn_name_len * 2;
+                        if name_bytes_end <= val.len() {
+                            let priority = namespace_priority(namespace);
+                            let should_take = match &best_name {
+                                None => true,
+                                Some((cur_prio, _, _)) => priority > *cur_prio,
+                            };
+                            if should_take {
+                                let utf16: Vec<u16> = val[0x42..name_bytes_end]
+                                    .chunks_exact(2)
+                                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                                    .collect();
+                                let decoded = String::from_utf16_lossy(&utf16);
+                                best_name = Some((priority, parent_id, decoded));
+                            }
+                        }
+                    }
+                }
+            }
+            ATTR_DATA if name_len == 0 && !saw_unnamed_data => {
+                saw_unnamed_data = true;
+                if non_resident {
+                    if attr_len >= 0x38 {
+                        let start_vcn = read_u64(record, offset + 0x10);
+                        if start_vcn == 0 {
+                            allocated = read_u64(record, offset + 0x28);
+                            size = read_u64(record, offset + 0x30);
+                        }
+                    }
+                } else if let Some(val) = resident_value(record, offset, attr_len) {
+                    size = val.len() as u64;
+                    allocated = 0; // Stored inline inside the MFT record.
+                }
+            }
+            _ => {}
+        }
+
+        offset += attr_len;
+    }
+
+    let Some((_, parent_id, name)) = best_name else {
+        return Ok(None);
+    };
+
+    // Hide NTFS internal metadata files ($MFT, $LogFile, $Bitmap, etc.) except root dir.
+    if record_id < 24 && record_id != MFT_RECORD_ROOT_DIR {
+        return Ok(None);
+    }
+
+    Ok(Some(RawEntry {
+        record_id,
+        parent_id,
+        name,
+        is_dir,
+        size: if is_dir { 0 } else { size },
+        allocated: if is_dir { 0 } else { allocated },
+        modified: modified_ms,
+    }))
+}
+
+fn namespace_priority(ns: u8) -> u8 {
+    match ns {
+        NAMESPACE_WIN32 => 4,
+        NAMESPACE_WIN32_AND_DOS => 3,
+        NAMESPACE_POSIX => 2,
+        NAMESPACE_DOS => 1,
+        _ => 0,
+    }
+}
+
+fn resident_value(record: &[u8], attr_offset: usize, attr_len: usize) -> Option<&[u8]> {
+    if attr_len < 0x18 {
+        return None;
+    }
+    let value_len = read_u32(record, attr_offset + 0x10) as usize;
+    let value_offset = read_u16(record, attr_offset + 0x14) as usize;
+    let start = attr_offset + value_offset;
+    let end = start.checked_add(value_len)?;
+    if end > attr_offset + attr_len || end > record.len() {
+        return None;
+    }
+    Some(&record[start..end])
+}
+
+#[inline]
+fn read_u16(buf: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([buf[offset], buf[offset + 1]])
+}
+
+#[inline]
+fn read_u32(buf: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        buf[offset],
+        buf[offset + 1],
+        buf[offset + 2],
+        buf[offset + 3],
+    ])
+}
+
+#[inline]
+fn read_u64(buf: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes([
+        buf[offset],
+        buf[offset + 1],
+        buf[offset + 2],
+        buf[offset + 3],
+        buf[offset + 4],
+        buf[offset + 5],
+        buf[offset + 6],
+        buf[offset + 7],
+    ])
+}
+
+/// Read an entire NTFS volume directly via `\\.\X:` and `$MFT` data runs (Windows + Admin).
+#[cfg(windows)]
+pub fn scan_volume_mft<F>(volume_letter: char, mut on_progress: F) -> Result<Vec<RawEntry>, String>
+where
+    F: FnMut(ScanProgress),
+{
+    use std::ffi::OsStr;
+    use std::mem::{size_of, zeroed};
+    use std::os::windows::ffi::OsStrExt;
+    use std::time::Instant;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, ReadFile, SetFilePointerEx, FILE_BEGIN, FILE_FLAG_SEQUENTIAL_SCAN,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Ioctl::{FSCTL_GET_NTFS_VOLUME_DATA, NTFS_VOLUME_DATA_BUFFER};
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    let start = Instant::now();
+    let device_path = format!(r"\\.\{}:", volume_letter.to_ascii_uppercase());
+    let wide_path: Vec<u16> = OsStr::new(&device_path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    const GENERIC_READ: u32 = 0x8000_0000;
+    let handle = unsafe {
+        CreateFileW(
+            wide_path.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_SEQUENTIAL_SCAN,
+            std::ptr::null_mut(),
+        )
+    };
+
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(format!(
+            "Could not open raw NTFS volume {device_path}. Run Canopy as Administrator for instant MFT scanning."
+        ));
+    }
+
+    struct HandleGuard(windows_sys::Win32::Foundation::HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+    let _guard = HandleGuard(handle);
+
+    let mut vol_data: NTFS_VOLUME_DATA_BUFFER = unsafe { zeroed() };
+    let mut bytes_returned: u32 = 0;
+    let ok = unsafe {
+        DeviceIoControl(
+            handle,
+            FSCTL_GET_NTFS_VOLUME_DATA,
+            std::ptr::null(),
+            0,
+            &mut vol_data as *mut _ as *mut _,
+            size_of::<NTFS_VOLUME_DATA_BUFFER>() as u32,
+            &mut bytes_returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(format!("FSCTL_GET_NTFS_VOLUME_DATA failed for {device_path}"));
+    }
+
+    let sector_size = vol_data.BytesPerSector as usize;
+    let cluster_size = vol_data.BytesPerCluster as u64;
+    let record_size = vol_data.BytesPerFileRecordSegment as usize;
+    let mft_start_byte = vol_data.MftStartLcn as u64 * cluster_size;
+    let mft_valid_len = vol_data.MftValidDataLength as u64;
+    let estimated_records = mft_valid_len / record_size as u64;
+
+    // Read MFT record #0 to discover all fragmented extents (data runs) of $MFT.
+    let mut record0 = vec![0u8; record_size];
+    unsafe {
+        let mut new_pos: i64 = 0;
+        if SetFilePointerEx(handle, mft_start_byte as i64, &mut new_pos, FILE_BEGIN) == 0 {
+            return Err("Failed to seek to $MFT start".into());
+        }
+        let mut read_bytes: u32 = 0;
+        if ReadFile(
+            handle,
+            record0.as_mut_ptr() as *mut _,
+            record_size as u32,
+            &mut read_bytes,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err("Failed to read $MFT record #0".into());
+        }
+    }
+
+    apply_fixups(&mut record0, sector_size).map_err(|e| e.to_string())?;
+    let runs = extract_mft_data_runs(&record0).map_err(|e| e.to_string())?;
+
+    const CHUNK_BYTES: usize = 4 * 1024 * 1024; // 4 MiB sequential aligned reads
+    let chunk_size = (CHUNK_BYTES / record_size) * record_size;
+    let mut buffer = vec![0u8; chunk_size];
+
+    let mut entries = Vec::with_capacity((estimated_records as usize).min(2_000_000));
+    let mut record_id: u64 = 0;
+    let mut bytes_processed: u64 = 0;
+
+    for run in runs {
+        let run_bytes = run.cluster_count * cluster_size;
+        let Some(lcn) = run.lcn else {
+            record_id += run_bytes / record_size as u64;
+            continue;
+        };
+
+        let mut remaining = run_bytes;
+        let mut disk_offset = lcn * cluster_size;
+
+        while remaining > 0 && bytes_processed < mft_valid_len {
+            let to_read = remaining
+                .min(chunk_size as u64)
+                .min(mft_valid_len - bytes_processed) as usize;
+            let aligned_read = ((to_read + sector_size - 1) / sector_size) * sector_size;
+            let read_len = aligned_read.min(buffer.len());
+
+            unsafe {
+                let mut new_pos: i64 = 0;
+                if SetFilePointerEx(handle, disk_offset as i64, &mut new_pos, FILE_BEGIN) == 0 {
+                    break;
+                }
+                let mut actual: u32 = 0;
+                if ReadFile(
+                    handle,
+                    buffer.as_mut_ptr() as *mut _,
+                    read_len as u32,
+                    &mut actual,
+                    std::ptr::null_mut(),
+                ) == 0
+                    || actual == 0
+                {
+                    break;
+                }
+                let usable = (actual as usize).min(to_read);
+                for chunk in buffer[..usable].chunks_exact_mut(record_size) {
+                    if apply_fixups(chunk, sector_size).is_ok() {
+                        if let Ok(Some(entry)) = parse_mft_record(record_id, chunk) {
+                            entries.push(entry);
+                        }
+                    }
+                    record_id += 1;
+                }
+                bytes_processed += usable as u64;
+                disk_offset += usable as u64;
+                remaining = remaining.saturating_sub(usable as u64);
+            }
+
+            if record_id % 32_768 == 0 {
+                let pct = if estimated_records > 0 {
+                    ((record_id as f32 / estimated_records as f32) * 100.0).min(98.0)
+                } else {
+                    0.0
+                };
+                on_progress(ScanProgress {
+                    phase: "Reading NTFS $MFT".into(),
+                    records_scanned: record_id,
+                    total_records_estimate: Some(estimated_records),
+                    elapsed_ms: start.elapsed().as_millis() as u64,
+                    percent: pct,
+                });
+            }
+        }
+    }
+
+    Ok(entries)
+}
+
+/// Non-Windows stub returning an informative error so the caller uses the parallel fallback.
+#[cfg(not(windows))]
+pub fn scan_volume_mft<F>(_volume_letter: char, _on_progress: F) -> Result<Vec<RawEntry>, String>
+where
+    F: FnMut(ScanProgress),
+{
+    Err("Direct NTFS $MFT scanning is only available on Windows volumes.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_contiguous_fragmented_and_sparse_data_runs() {
+        // Run 1: header 0x31 -> len 1 byte (0x10 = 16 clusters), signed offset 3 bytes (0x0C0000 = +786432)
+        // Run 2: header 0x21 -> len 1 byte (0x08 = 8 clusters), signed offset 2 bytes (-256 = 0xFF00)
+        // Run 3: header 0x01 -> len 1 byte (0x04 = 4 clusters), sparse (offset_size = 0)
+        // End: 0x00
+        let raw = [0x31, 0x10, 0x00, 0x00, 0x0C, 0x21, 0x08, 0x00, 0xFF, 0x01, 0x04, 0x00];
+        let runs = parse_data_runs(&raw).expect("valid runs");
+        assert_eq!(runs.len(), 3);
+        assert_eq!(
+            runs[0],
+            DataRun {
+                lcn: Some(0x0C0000),
+                cluster_count: 16
+            }
+        );
+        assert_eq!(
+            runs[1],
+            DataRun {
+                lcn: Some(0x0C0000 - 256),
+                cluster_count: 8
+            }
+        );
+        assert_eq!(
+            runs[2],
+            DataRun {
+                lcn: None,
+                cluster_count: 4
+            }
+        );
+    }
+
+    #[test]
+    fn applies_usa_fixups_and_parses_file_record() {
+        let mut rec = vec![0u8; 1024];
+        rec[0..4].copy_from_slice(b"FILE");
+        // USA offset = 0x30, count = 3 (USN + 2 sectors)
+        rec[0x04..0x06].copy_from_slice(&0x30u16.to_le_bytes());
+        rec[0x06..0x08].copy_from_slice(&3u16.to_le_bytes());
+        // First attr offset = 0x38
+        rec[0x14..0x16].copy_from_slice(&0x38u16.to_le_bytes());
+        // Flags: in-use file
+        rec[0x16..0x18].copy_from_slice(&RECORD_FLAG_IN_USE.to_le_bytes());
+
+        // Populate USA: USN = 0x1234, orig sector 0 tail = 0xABCD, sector 1 tail = 0xEFEF
+        rec[0x30..0x32].copy_from_slice(&0x1234u16.to_le_bytes());
+        rec[0x32..0x34].copy_from_slice(&0xABCDu16.to_le_bytes());
+        rec[0x34..0x36].copy_from_slice(&0xEFEFu16.to_le_bytes());
+        rec[510..512].copy_from_slice(&0x1234u16.to_le_bytes());
+        rec[1022..1024].copy_from_slice(&0x1234u16.to_le_bytes());
+
+        // Add $FILE_NAME attribute at 0x38
+        let name_utf16: Vec<u16> = "movie.mkv".encode_utf16().collect();
+        let val_len = 0x42 + name_utf16.len() * 2;
+        let attr_len = (0x18 + val_len + 7) & !7;
+        let mut off = 0x38usize;
+        rec[off..off + 4].copy_from_slice(&ATTR_FILE_NAME.to_le_bytes());
+        rec[off + 4..off + 8].copy_from_slice(&(attr_len as u32).to_le_bytes());
+        rec[off + 0x10..off + 0x14].copy_from_slice(&(val_len as u32).to_le_bytes());
+        rec[off + 0x14..off + 0x16].copy_from_slice(&0x18u16.to_le_bytes());
+        let val = off + 0x18;
+        // Parent MFT record = 5 (root dir)
+        rec[val..val + 8].copy_from_slice(&5u64.to_le_bytes());
+        rec[val + 0x40] = name_utf16.len() as u8;
+        rec[val + 0x41] = NAMESPACE_WIN32;
+        for (i, ch) in name_utf16.iter().enumerate() {
+            rec[val + 0x42 + i * 2..val + 0x44 + i * 2].copy_from_slice(&ch.to_le_bytes());
+        }
+
+        // Add non-resident $DATA attribute (size 100 MB, allocated 104 MB)
+        off += attr_len;
+        let data_len = 0x40usize;
+        rec[off..off + 4].copy_from_slice(&ATTR_DATA.to_le_bytes());
+        rec[off + 4..off + 8].copy_from_slice(&(data_len as u32).to_le_bytes());
+        rec[off + 0x08] = 1; // non-resident
+        rec[off + 0x28..off + 0x30].copy_from_slice(&(104_857_600u64).to_le_bytes());
+        rec[off + 0x30..off + 0x38].copy_from_slice(&(100_000_000u64).to_le_bytes());
+
+        // End marker
+        off += data_len;
+        rec[off..off + 4].copy_from_slice(&ATTR_END_MARKER.to_le_bytes());
+
+        apply_fixups(&mut rec, 512).expect("fixups succeed");
+        assert_eq!(&rec[510..512], &0xABCDu16.to_le_bytes());
+        assert_eq!(&rec[1022..1024], &0xEFEFu16.to_le_bytes());
+
+        let parsed = parse_mft_record(42, &rec)
+            .expect("parse ok")
+            .expect("entry present");
+        assert_eq!(parsed.name, "movie.mkv");
+        assert_eq!(parsed.parent_id, 5);
+        assert!(!parsed.is_dir);
+        assert_eq!(parsed.size, 100_000_000);
+        assert_eq!(parsed.allocated, 104_857_600);
+    }
+
+    #[test]
+    fn converts_windows_filetime_to_unix_ms() {
+        // 2025-01-01T00:00:00Z = 1735689600 seconds
+        let ft = 116_444_736_000_000_000u64 + 1_735_689_600u64 * 10_000_000;
+        assert_eq!(ntfs_filetime_to_unix_ms(ft), 1_735_689_600_000);
+    }
+}

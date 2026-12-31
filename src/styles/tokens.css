@@ -1,0 +1,147 @@
+:root {
+  /* Typography */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Code', ui-monospace, monospace;
+
+  /* Radii */
+  --radius-xs: 6px;
+  --radius-sm: 9px;
+  --radius-md: 13px;
+  --radius-lg: 18px;
+  --radius-pill: 999px;
+
+  /* Transitions */
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* ===========================
+   LIGHT — Frosted Pearl / Arc
+   =========================== */
+[data-theme='light'] {
+  --bg-canvas: #eef1f5;
+  --bg-mesh:
+    radial-gradient(ellipse 68% 58% at 12% 8%, rgba(164, 206, 250, 0.42), transparent 62%),
+    radial-gradient(ellipse 56% 52% at 88% 12%, rgba(255, 205, 184, 0.34), transparent 60%),
+    radial-gradient(ellipse 64% 58% at 72% 92%, rgba(162, 224, 208, 0.32), transparent 64%),
+    radial-gradient(ellipse 52% 48% at 18% 88%, rgba(203, 213, 240, 0.38), transparent 62%);
+
+  --glass-bg: rgba(255, 255, 255, 0.66);
+  --glass-bg-strong: rgba(255, 255, 255, 0.84);
+  --glass-bg-subtle: rgba(255, 255, 255, 0.46);
+  --glass-bg-hover: rgba(15, 23, 42, 0.045);
+  --glass-bg-active: rgba(15, 23, 42, 0.08);
+  --glass-border: rgba(15, 23, 42, 0.085);
+  --glass-border-strong: rgba(15, 23, 42, 0.14);
+  --glass-specular: rgba(255, 255, 255, 0.82);
+
+  --treemap-well: rgba(226, 232, 240, 0.45);
+  --treemap-group-bg: rgba(255, 255, 255, 0.56);
+  --treemap-group-border: rgba(15, 23, 42, 0.08);
+  --treemap-group-header: rgba(15, 23, 42, 0.66);
+
+  --text-primary: #141923;
+  --text-secondary: #4c566a;
+  --text-tertiary: #7b869a;
+  --text-inverse: #ffffff;
+
+  --accent: #2563eb;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+  --accent-border: rgba(37, 99, 235, 0.28);
+  --accent-text: #1d4ed8;
+
+  --badge-mft-bg: rgba(16, 185, 129, 0.13);
+  --badge-mft-text: #047857;
+  --badge-mft-border: rgba(16, 185, 129, 0.28);
+
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.1);
+
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  --shadow-md:
+    0 8px 24px -8px rgba(15, 23, 42, 0.12),
+    0 2px 6px -2px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --shadow-lg:
+    0 18px 44px -14px rgba(15, 23, 42, 0.22),
+    0 4px 12px -4px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+
+  /* Category dots / UI chips (curated harmonious HSL) */
+  --cat-video: #e06d53;
+  --cat-image: #d99430;
+  --cat-code: #3b82d6;
+  --cat-app: #5a72b5;
+  --cat-audio: #2a9d8f;
+  --cat-archive: #9c6282;
+  --cat-document: #52946b;
+  --cat-system: #748094;
+  --cat-other: #8f969f;
+
+  --free-space: rgba(15, 23, 42, 0.075);
+}
+
+/* ===========================
+   DARK — Slate Frosted Glass (no neon purple)
+   =========================== */
+[data-theme='dark'] {
+  --bg-canvas: #0f131a;
+  --bg-mesh:
+    radial-gradient(ellipse 68% 58% at 10% 8%, rgba(45, 92, 148, 0.26), transparent 62%),
+    radial-gradient(ellipse 56% 50% at 90% 10%, rgba(156, 86, 66, 0.18), transparent 60%),
+    radial-gradient(ellipse 64% 58% at 76% 92%, rgba(34, 110, 102, 0.2), transparent 64%),
+    radial-gradient(ellipse 52% 48% at 16% 88%, rgba(56, 70, 96, 0.24), transparent 62%);
+
+  --glass-bg: rgba(24, 30, 40, 0.64);
+  --glass-bg-strong: rgba(28, 35, 47, 0.86);
+  --glass-bg-subtle: rgba(255, 255, 255, 0.035);
+  --glass-bg-hover: rgba(255, 255, 255, 0.065);
+  --glass-bg-active: rgba(255, 255, 255, 0.11);
+  --glass-border: rgba(255, 255, 255, 0.09);
+  --glass-border-strong: rgba(255, 255, 255, 0.16);
+  --glass-specular: rgba(255, 255, 255, 0.11);
+
+  --treemap-well: rgba(8, 11, 16, 0.48);
+  --treemap-group-bg: rgba(255, 255, 255, 0.038);
+  --treemap-group-border: rgba(255, 255, 255, 0.085);
+  --treemap-group-header: rgba(226, 232, 240, 0.72);
+
+  --text-primary: #eef2f7;
+  --text-secondary: #a7b4c7;
+  --text-tertiary: #8494ab;
+  --text-inverse: #0f131a;
+
+  --accent: #60a5fa;
+  --accent-soft: rgba(96, 165, 250, 0.15);
+  --accent-border: rgba(96, 165, 250, 0.34);
+  --accent-text: #93c5fd;
+
+  --badge-mft-bg: rgba(52, 211, 153, 0.13);
+  --badge-mft-text: #6ee7b7;
+  --badge-mft-border: rgba(52, 211, 153, 0.28);
+
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-md:
+    0 10px 28px -8px rgba(0, 0, 0, 0.5),
+    0 2px 6px -2px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --shadow-lg:
+    0 22px 50px -14px rgba(0, 0, 0, 0.65),
+    0 6px 16px -4px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+
+  --cat-video: #e5836b;
+  --cat-image: #e2a74c;
+  --cat-code: #5ca2ef;
+  --cat-app: #7c95d1;
+  --cat-audio: #48b8aa;
+  --cat-archive: #b982a0;
+  --cat-document: #6ab084;
+  --cat-system: #8a97ab;
+  --cat-other: #8f9aa8;
+
+  --free-space: rgba(255, 255, 255, 0.07);
+}
