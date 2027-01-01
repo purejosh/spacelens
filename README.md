@@ -2,7 +2,7 @@
 
 **A fast, calm, frosted-glass disk space analyzer.**
 
-<img width="1702" height="1113" alt="SpaceLens screenshot" src="https://github.com/user-attachments/assets/861ef982-3a71-45b1-9836-a29419d84897" />
+<img width="2383" height="1508" alt="image" src="https://github.com/user-attachments/assets/ec7cd054-825b-45e3-bd3c-0734d15403ef" />
 
 SpaceLens shows you what's eating your drive — quickly — and lets you clean up or offload files without the cluttered, dated look of traditional disk analyzers.
 
