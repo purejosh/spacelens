@@ -28,6 +28,7 @@ import {
   fetchPlatform,
   fetchSystemAccentColor,
   finalizeDeletedArchive,
+  getOsScale,
   isTauriRuntime,
   listArchiveTargets,
   listArchivedItems,
@@ -40,6 +41,7 @@ import {
   resumeArchiveItem,
   revealInFileManager,
   runDriveScan,
+  setUiZoom,
   trashItems,
   updateArchiveTarget,
   type AppPlatform,
@@ -127,8 +129,26 @@ function isNetworkSharePath(path: string): boolean {
   return p.startsWith('\\\\') || p.startsWith('//');
 }
 
+function clampUiScale(percent: number): number {
+  if (!Number.isFinite(percent)) return 100;
+  return Math.max(60, Math.min(200, Math.round(percent / 10) * 10));
+}
+
+function getInitialUiScale(): number {
+  try {
+    const raw = localStorage.getItem('spacelens-ui-scale');
+    if (raw) return clampUiScale(Number(raw));
+  } catch {
+    // ignore storage errors
+  }
+  return 100;
+}
+
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [uiScale, setUiScale] = useState<number>(getInitialUiScale);
+  const [osScale, setOsScale] = useState<number>(1);
+  const uiScaleRef = useRef<number>(uiScale);
   const [platform, setPlatform] = useState<AppPlatform>(detectFallbackPlatform);
   const [systemAccent, setSystemAccent] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<AppView>('explorer');
@@ -265,6 +285,48 @@ export function App() {
     }
     applyAccentPalette(systemAccent, theme);
   }, [theme, systemAccent]);
+
+  useEffect(() => {
+    uiScaleRef.current = uiScale;
+  }, [uiScale]);
+
+  // Read OS DPI scale once and restore saved UI zoom multiplier without popping a launch toast.
+  useEffect(() => {
+    let active = true;
+    void getOsScale().then((scale) => {
+      if (active) setOsScale(scale);
+    });
+    const initial = uiScaleRef.current;
+    if (initial !== 100) {
+      void setUiZoom(initial).catch(() => {
+        // ignore if unsupported
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const applyUiScale = useCallback(
+    (nextPercent: number, notify = true) => {
+      const clamped = clampUiScale(nextPercent);
+      const changed = clamped !== uiScaleRef.current;
+      uiScaleRef.current = clamped;
+      setUiScale(clamped);
+      try {
+        localStorage.setItem('spacelens-ui-scale', String(clamped));
+      } catch {
+        // ignore storage errors
+      }
+      void setUiZoom(clamped).catch(() => {
+        // ignore if unsupported
+      });
+      if (notify && changed) {
+        showToast(`UI scale: ${clamped}% · Ctrl+0 to reset, Ctrl+-/+ to resize`);
+      }
+    },
+    [showToast],
+  );
 
   // Read OS platform and Windows user accent color once at startup, asynchronously (non-blocking, no watcher).
   useEffect(() => {
@@ -1073,6 +1135,24 @@ export function App() {
   // Global keyboard shortcuts
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
+          e.preventDefault();
+          applyUiScale(uiScaleRef.current + 10);
+          return;
+        }
+        if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
+          e.preventDefault();
+          applyUiScale(uiScaleRef.current - 10);
+          return;
+        }
+        if (e.key === '0' || e.code === 'Numpad0') {
+          e.preventDefault();
+          applyUiScale(100);
+          return;
+        }
+      }
+
       const target = e.target as HTMLElement | null;
       const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
 
@@ -1140,6 +1220,7 @@ export function App() {
   }, [
     aboutOpen,
     activeFilter,
+    applyUiScale,
     archiveSettingsOpen,
     closePromptOpen,
     contextMenu,
@@ -1616,8 +1697,11 @@ export function App() {
         <SettingsModal
           theme={theme}
           layoutMode={layoutMode}
+          uiScale={uiScale}
+          osScale={osScale}
           onThemeChange={setTheme}
           onLayoutChange={setLayoutMode}
+          onUiScaleChange={(pct) => applyUiScale(pct)}
           onClose={() => setSettingsOpen(false)}
         />
       )}

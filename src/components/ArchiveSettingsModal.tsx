@@ -92,11 +92,9 @@ export function ArchiveSettingsModal({
               Archive Targets
             </h2>
             <p className="modal-desc">
-              Configure local drives or SMB/NFS mounts as archive destinations. SpaceLens creates a{' '}
-              <span className="mono">spacelens</span> subfolder inside each target (with{' '}
-              <span className="mono">README.txt</span> and a{' '}
-              <span className="mono">.spacelens-target</span> marker file) and only tracks items it
-              archives itself.
+              Add local drives or network shares (SMB/NFS) as archive destinations. Each target
+              stores files inside a <span className="mono">spacelens</span> folder — SpaceLens only
+              tracks items it archives there.
             </p>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close settings">

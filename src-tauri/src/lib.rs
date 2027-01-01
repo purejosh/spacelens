@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow,
+};
 
 use spacelens_core::archive::{
     self, ArchiveProgress, ArchiveTarget, ArchivedItem, RestoreConflictMode, RestoreResponse,
@@ -464,6 +466,63 @@ fn open_external_url(url: String) -> Result<(), String> {
     }
 }
 
+fn fit_window_to_work_area(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let monitor = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+
+    let wa = monitor.work_area();
+    let scale = monitor.scale_factor().max(1.0);
+    let max_w = (1440.0 * scale).round() as u32;
+    let max_h = (920.0 * scale).round() as u32;
+    let safe_w = wa.size.width.saturating_sub((16.0 * scale).round() as u32);
+    let safe_h = wa.size.height.saturating_sub((16.0 * scale).round() as u32);
+    let min_w = ((960.0 * scale).round() as u32).min(safe_w);
+    let min_h = ((620.0 * scale).round() as u32).min(safe_h);
+    let target_w = ((wa.size.width as f64) * 0.85).round() as u32;
+    let target_h = ((wa.size.height as f64) * 0.85).round() as u32;
+
+    let w = target_w.min(max_w).min(safe_w).max(min_w);
+    let h = target_h.min(max_h).min(safe_h).max(min_h);
+    let x = wa.position.x + ((wa.size.width.saturating_sub(w)) / 2) as i32;
+    let y = wa.position.y + ((wa.size.height.saturating_sub(h)) / 2) as i32;
+
+    let _ = win.set_min_size(Some(LogicalSize::new(
+        (min_w as f64) / scale,
+        (min_h as f64) / scale,
+    )));
+    let _ = win.set_size(PhysicalSize::new(w, h));
+    let _ = win.set_position(PhysicalPosition::new(x, y));
+}
+
+#[tauri::command]
+fn set_ui_zoom(window: WebviewWindow, factor: f64) -> Result<f64, String> {
+    let clamped = (factor.clamp(0.6, 2.0) * 10.0).round() / 10.0;
+    window
+        .set_zoom(clamped)
+        .map_err(|e| format!("Failed to update UI scale: {e}"))?;
+    Ok(clamped)
+}
+
+#[tauri::command]
+fn get_os_scale(window: WebviewWindow) -> f64 {
+    window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())
+        .map(|m| m.scale_factor())
+        .unwrap_or(1.0)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -475,6 +534,7 @@ pub fn run() {
             active_transfers: Arc::new(Mutex::new(HashMap::new())),
         })
         .setup(|app| {
+            fit_window_to_work_area(app.handle());
             let db_path = archive::default_db_path();
             let _ = archive::recover_interrupted_transfers(&db_path);
             let handle = app.handle().clone();
@@ -500,6 +560,8 @@ pub fn run() {
             get_platform,
             get_admin_status,
             get_system_accent_color,
+            get_os_scale,
+            set_ui_zoom,
             list_drives,
             cancel_scan,
             scan_drive,

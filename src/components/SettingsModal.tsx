@@ -1,22 +1,43 @@
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Columns2, LayoutGrid, ListTree, Moon, Settings, Sun, X, Zap } from 'lucide-react';
 import type { LayoutMode, ThemeMode } from '../types/disk';
 
 interface SettingsModalProps {
   theme: ThemeMode;
   layoutMode: LayoutMode;
+  uiScale: number;
+  osScale: number;
   onThemeChange: (theme: ThemeMode) => void;
   onLayoutChange: (mode: LayoutMode) => void;
+  onUiScaleChange: (percent: number) => void;
   onClose: () => void;
 }
 
 export function SettingsModal({
   theme,
   layoutMode,
+  uiScale,
+  osScale,
   onThemeChange,
   onLayoutChange,
+  onUiScaleChange,
   onClose,
 }: SettingsModalProps) {
+  const [prevUiScale, setPrevUiScale] = useState(uiScale);
+  const [draftScale, setDraftScale] = useState(uiScale);
+  const debounceRef = useRef<number | null>(null);
+
+  if (uiScale !== prevUiScale) {
+    setPrevUiScale(uiScale);
+    setDraftScale(uiScale);
+  }
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
+    };
+  }, []);
+
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose();
@@ -24,6 +45,26 @@ export function SettingsModal({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  function handleSliderInput(next: number) {
+    setDraftScale(next);
+    if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
+    debounceRef.current = window.setTimeout(() => {
+      debounceRef.current = null;
+      onUiScaleChange(next);
+    }, 450);
+  }
+
+  function handleResetScale() {
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    setDraftScale(100);
+    onUiScaleChange(100);
+  }
+
+  const effectivePct = Math.round(osScale * draftScale);
 
   return (
     <div
@@ -106,6 +147,45 @@ export function SettingsModal({
               <ListTree size={14} />
               Tree
             </button>
+          </div>
+        </div>
+
+        <div className="settings-group">
+          <div className="settings-scale-header">
+            <label htmlFor="settings-ui-scale-slider" className="settings-section-label">
+              UI Scale
+            </label>
+            <div className="settings-scale-readout mono">
+              <span>{draftScale}%</span>
+              {osScale > 1.01 && (
+                <span className="settings-scale-eff">· {effectivePct}% eff.</span>
+              )}
+              {draftScale !== 100 && (
+                <button
+                  type="button"
+                  id="settings-ui-scale-reset-btn"
+                  className="settings-scale-reset"
+                  onClick={handleResetScale}
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="settings-scale-wrap">
+            <span className="settings-scale-bound mono">60%</span>
+            <input
+              id="settings-ui-scale-slider"
+              type="range"
+              className="settings-scale-slider"
+              min={60}
+              max={200}
+              step={10}
+              value={draftScale}
+              onChange={(e) => handleSliderInput(Number(e.target.value))}
+              aria-label="UI scale multiplier"
+            />
+            <span className="settings-scale-bound mono">200%</span>
           </div>
         </div>
 

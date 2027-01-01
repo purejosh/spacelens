@@ -482,3 +482,25 @@ export async function openExternalUrl(url: string): Promise<void> {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+export async function setUiZoom(percent: number): Promise<number> {
+  const clamped = Math.max(60, Math.min(200, Math.round(percent / 10) * 10));
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const applied = await invoke<number>('set_ui_zoom', { factor: clamped / 100 });
+    return Math.round(applied * 100);
+  }
+  return clamped;
+}
+
+export async function getOsScale(): Promise<number> {
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<number>('get_os_scale');
+    } catch {
+      return 1;
+    }
+  }
+  return typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+}
+
