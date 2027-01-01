@@ -184,7 +184,7 @@ export function AboutDialog({ theme, platform, onClose }: AboutDialogProps) {
           </svg>
           <div className="modal-title-group" style={{ flex: 1 }}>
             <h2 id="about-title" className="modal-title">SpaceLens</h2>
-            <p className="modal-desc mono">Version 0.4.1 · app.spacelens.diskanalyzer</p>
+            <p className="modal-desc mono">Version 0.5.0 · app.spacelens.diskanalyzer</p>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close about dialog">
             <X size={15} />

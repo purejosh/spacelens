@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 const COPY_BUF_SIZE: usize = 1024 * 1024; // 1 MiB streaming buffer
 const PART_SUFFIX: &str = ".spacelens_part";
 const BAK_SUFFIX: &str = ".spacelens_bak";
+pub const ARCHIVE_NAMESPACE_DIR: &str = "spacelens";
+const ARCHIVE_README_FILE: &str = "README.txt";
+const ARCHIVE_MARKER_FILE: &str = ".spacelens-target";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -276,6 +279,81 @@ pub fn list_targets(db_path: &Path) -> Result<Vec<ArchiveTarget>, String> {
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 
+fn escape_json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str(r"\\"),
+            '"' => out.push_str(r#"\""#),
+            '\n' => out.push_str(r"\n"),
+            '\r' => out.push_str(r"\r"),
+            '\t' => out.push_str(r"\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!(r"\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Ensure `<root_path>/spacelens/` exists with `README.txt` (created once, never overwritten)
+/// and `.spacelens-target` JSON metadata marker (created or refreshed when label updates).
+pub fn ensure_target_namespace(
+    target_id: &str,
+    label: &str,
+    root_path: &str,
+    created_at: u64,
+) -> Result<PathBuf, String> {
+    let ns_dir = Path::new(root_path).join(ARCHIVE_NAMESPACE_DIR);
+    fs::create_dir_all(&ns_dir).map_err(|e| {
+        format!(
+            "Failed to create managed folder '{}': {e}",
+            ns_dir.display()
+        )
+    })?;
+
+    let readme_path = ns_dir.join(ARCHIVE_README_FILE);
+    if !readme_path.exists() {
+        let readme = format!(
+            "SpaceLens Managed Archive Directory\r\n\
+             ===================================\r\n\
+             \r\n\
+             This folder (\"spacelens\") is managed by SpaceLens for archived files and folders.\r\n\
+             \r\n\
+             IMPORTANT:\r\n\
+             - Do not manually move, rename, or delete files inside this directory unless\r\n\
+               you intend to break SpaceLens archive tracking and Restore links.\r\n\
+             - To restore an item back to its original location or remove tracking cleanly,\r\n\
+               open SpaceLens and go to the Archived tab.\r\n\
+             - Removing this target from SpaceLens settings will NOT delete these files.\r\n\
+             \r\n\
+             Target Label: {label}\r\n\
+             Target ID:    {target_id}\r\n"
+        );
+        fs::write(&readme_path, readme).map_err(|e| {
+            format!(
+                "Failed to write archive README '{}': {e}",
+                readme_path.display()
+            )
+        })?;
+    }
+
+    let marker_path = ns_dir.join(ARCHIVE_MARKER_FILE);
+    let marker_json = format!(
+        "{{\n  \"schemaVersion\": 1,\n  \"app\": \"SpaceLens\",\n  \"targetId\": \"{}\",\n  \"label\": \"{}\",\n  \"createdAt\": {}\n}}\n",
+        escape_json_string(target_id),
+        escape_json_string(label),
+        created_at
+    );
+    fs::write(&marker_path, marker_json).map_err(|e| {
+        format!(
+            "Failed to write target marker '{}': {e}",
+            marker_path.display()
+        )
+    })?;
+
+    Ok(ns_dir)
+}
+
 pub fn add_target(db_path: &Path, label: &str, root_path: &str) -> Result<ArchiveTarget, String> {
     let label = label.trim();
     let root_path = root_path.trim();
@@ -298,13 +376,18 @@ pub fn add_target(db_path: &Path, label: &str, root_path: &str) -> Result<Archiv
         return Err("An archive target with this root path already exists".into());
     }
 
+    let online = is_target_online(root_path);
     let target = ArchiveTarget {
         id: make_id("tgt"),
         label: label.to_string(),
         root_path: root_path.to_string(),
         created_at: now_ms(),
-        online: is_target_online(root_path),
+        online,
     };
+    if online {
+        ensure_target_namespace(&target.id, &target.label, &target.root_path, target.created_at)?;
+    }
+
     conn.execute(
         "INSERT INTO archive_targets (id, label, root_path, created_at) VALUES (?1, ?2, ?3, ?4)",
         params![target.id, target.label, target.root_path, target.created_at as i64],
@@ -325,6 +408,17 @@ pub fn update_target(
         return Err("Label and root path are required".into());
     }
     let conn = open_db(db_path)?;
+    let created_at: i64 = conn
+        .query_row(
+            "SELECT created_at FROM archive_targets WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(|_| "Archive target not found".to_string())?;
+    let online = is_target_online(root_path);
+    if online {
+        ensure_target_namespace(id, label, root_path, created_at as u64)?;
+    }
     let updated = conn
         .execute(
             "UPDATE archive_targets SET label = ?1, root_path = ?2 WHERE id = ?3",
@@ -334,17 +428,10 @@ pub fn update_target(
     if updated == 0 {
         return Err("Archive target not found".into());
     }
-    let created_at: i64 = conn
-        .query_row(
-            "SELECT created_at FROM archive_targets WHERE id = ?1",
-            params![id],
-            |r| r.get(0),
-        )
-        .map_err(|e| e.to_string())?;
     Ok(ArchiveTarget {
         id: id.to_string(),
         label: label.to_string(),
-        online: is_target_online(root_path),
+        online,
         root_path: root_path.to_string(),
         created_at: created_at as u64,
     })
@@ -713,11 +800,11 @@ where
     }
 
     let conn = open_db(db_path)?;
-    let (target_label, target_root): (String, String) = conn
+    let (target_label, target_root, target_created_at): (String, String, i64) = conn
         .query_row(
-            "SELECT label, root_path FROM archive_targets WHERE id = ?1",
+            "SELECT label, root_path, created_at FROM archive_targets WHERE id = ?1",
             params![target_root_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .map_err(|_| "Archive target not found".to_string())?;
 
@@ -727,7 +814,15 @@ where
         ));
     }
 
-    let rel = mirror_relative_path(source_path)?;
+    ensure_target_namespace(
+        target_root_id,
+        &target_label,
+        &target_root,
+        target_created_at as u64,
+    )?;
+
+    let mirrored = mirror_relative_path(source_path)?;
+    let rel = format!("{ARCHIVE_NAMESPACE_DIR}/{mirrored}");
     let dest = join_target_path(&target_root, &rel);
     ensure_not_nested(src, &dest)?;
 
@@ -1090,6 +1185,49 @@ mod tests {
         assert_eq!(missing[0].status, ArchiveStatus::Missing);
         break_association(&db, &archived.id).unwrap();
         assert!(list_archived_items(&db).unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn creates_managed_namespace_readme_and_marker() {
+        let ws = temp_workspace("namespace");
+        let db = ws.join("spacelens.db");
+        let root = ws.join("archive_drive");
+        let src_file = ws.join("movie.mkv");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&src_file, b"payload").unwrap();
+
+        let tgt = add_target(&db, "Media Vault", &root.to_string_lossy()).unwrap();
+        let ns_dir = root.join(ARCHIVE_NAMESPACE_DIR);
+        let readme_path = ns_dir.join(ARCHIVE_README_FILE);
+        let marker_path = ns_dir.join(ARCHIVE_MARKER_FILE);
+
+        assert!(ns_dir.is_dir());
+        assert!(readme_path.is_file());
+        assert!(marker_path.is_file());
+        let marker = fs::read_to_string(&marker_path).unwrap();
+        assert!(marker.contains("\"app\": \"SpaceLens\""));
+        assert!(marker.contains(&tgt.id));
+        assert!(marker.contains("Media Vault"));
+
+        // Customizing README.txt must not be overwritten on update_target
+        fs::write(&readme_path, "Custom note").unwrap();
+        update_target(&db, &tgt.id, "Renamed \"Vault\"", &root.to_string_lossy()).unwrap();
+        assert_eq!(fs::read_to_string(&readme_path).unwrap(), "Custom note");
+        let updated_marker = fs::read_to_string(&marker_path).unwrap();
+        assert!(updated_marker.contains(r#"Renamed \"Vault\""#));
+
+        // Archived items must live inside spacelens/
+        let archived = archive_item(&db, &src_file.to_string_lossy(), &tgt.id, |_| {}).unwrap();
+        assert!(archived.target_relative_path.starts_with("spacelens/"));
+        assert!(Path::new(&archived.target_full_path).starts_with(&ns_dir));
+
+        // Removing target after clearing tracking leaves spacelens/ untouched
+        break_association(&db, &archived.id).unwrap();
+        remove_target(&db, &tgt.id).unwrap();
+        assert!(ns_dir.is_dir());
+        assert!(readme_path.is_file());
 
         let _ = fs::remove_dir_all(&ws);
     }

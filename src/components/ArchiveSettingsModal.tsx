@@ -92,8 +92,11 @@ export function ArchiveSettingsModal({
               Archive Targets
             </h2>
             <p className="modal-desc">
-              Configure local drives or SMB/NFS mounts as archive destinations. SpaceLens only
-              tracks items it archives itself.
+              Configure local drives or SMB/NFS mounts as archive destinations. SpaceLens creates a{' '}
+              <span className="mono">spacelens</span> subfolder inside each target (with{' '}
+              <span className="mono">README.txt</span> and a{' '}
+              <span className="mono">.spacelens-target</span> marker file) and only tracks items it
+              archives itself.
             </p>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close settings">
@@ -163,6 +166,18 @@ export function ArchiveSettingsModal({
               onChange={(e) => setRootPath(e.target.value)}
             />
           </div>
+          {rootPath.trim() && (
+            <div className="modal-desc" style={{ marginTop: 6, fontSize: 11.5 }}>
+              Archives will be stored in{' '}
+              <span className="mono">
+                {rootPath.trim().replace(/[\\/]+$/, '')}
+                {rootPath.includes('\\') || /^[a-zA-Z]:/.test(rootPath.trim()) ? '\\' : '/'}
+                spacelens
+              </span>{' '}
+              alongside <span className="mono">README.txt</span> and{' '}
+              <span className="mono">.spacelens-target</span>.
+            </div>
+          )}
           {error && <div className="form-error">{error}</div>}
           <div className="modal-actions">
             {editingId && (

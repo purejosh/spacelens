@@ -1,6 +1,6 @@
 [package]
 name = "spacelens"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 description = "SpaceLens — A fast, modern, frosted-glass disk space analyzer powered by NTFS MFT"
 
