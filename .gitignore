@@ -3,7 +3,7 @@ dist/
 dist-ssr/
 *.local
 
-canopy-core/target/
+spacelens-core/target/
 src-tauri/target/
 src-tauri/gen/
 installers/

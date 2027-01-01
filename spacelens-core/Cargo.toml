@@ -1,8 +1,8 @@
 [package]
-name = "canopy-core"
-version = "0.1.0"
+name = "spacelens-core"
+version = "1.1.0"
 edition = "2021"
-description = "Fast NTFS Master File Table (MFT) and parallel filesystem scanner core for Canopy"
+description = "Fast NTFS Master File Table (MFT) and parallel filesystem scanner core for SpaceLens"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -15,5 +15,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Ioctl",
+    "Win32_System_Registry",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
 ] }

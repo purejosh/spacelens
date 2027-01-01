@@ -245,3 +245,70 @@ export function computeSubtreeStats(root: DiskNode): {
 
   return { extensions, categories, topFiles: files };
 }
+
+/**
+ * Return a new tree with the specified node IDs removed and all ancestor sizes,
+ * file/folder counts, and dominant categories recomputed accurately.
+ */
+export function pruneNodesByIds(root: DiskNode, removedIds: Set<number>): DiskNode {
+  if (removedIds.size === 0) return root;
+
+  function prune(node: DiskNode): DiskNode | null {
+    if (removedIds.has(node.id)) return null;
+    if (!node.isDir || !node.children) return node;
+
+    let changed = false;
+    const nextChildren: DiskNode[] = [];
+    for (const child of node.children) {
+      const kept = prune(child);
+      if (kept === null) {
+        changed = true;
+      } else {
+        if (kept !== child) changed = true;
+        nextChildren.push(kept);
+      }
+    }
+
+    if (!changed) return node;
+
+    let size = 0;
+    let allocated = 0;
+    let files = 0;
+    let folders = 0;
+    let modified = 0;
+    const catWeights = new Map<FileCategory, number>();
+
+    for (const ch of nextChildren) {
+      size += ch.size;
+      allocated += ch.allocated;
+      files += ch.files;
+      folders += ch.isDir ? ch.folders + 1 : 0;
+      if (ch.modified > modified) modified = ch.modified;
+      catWeights.set(ch.category, (catWeights.get(ch.category) ?? 0) + ch.size);
+    }
+
+    let dominant: FileCategory = 'other';
+    let best = 0;
+    for (const [cat, weight] of catWeights.entries()) {
+      if (weight > best) {
+        best = weight;
+        dominant = cat;
+      }
+    }
+
+    nextChildren.sort((a, b) => b.size - a.size);
+    return {
+      ...node,
+      size,
+      allocated,
+      files,
+      folders,
+      modified,
+      category: dominant,
+      children: nextChildren,
+    };
+  }
+
+  return prune(root) ?? { ...root, size: 0, allocated: 0, files: 0, folders: 0, children: [] };
+}
+

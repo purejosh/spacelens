@@ -32,6 +32,8 @@ interface TopBarProps {
   theme: ThemeMode;
   onSelectDrive: (drive: DriveInfo) => void;
   onRescan: () => void;
+  onCancelScan: () => void;
+  onOpenAbout: () => void;
   onGoBack: () => void;
   onGoUp: () => void;
   onNavigateBreadcrumb: (nodeId: number) => void;
@@ -54,6 +56,8 @@ export function TopBar({
   theme,
   onSelectDrive,
   onRescan,
+  onCancelScan,
+  onOpenAbout,
   onGoBack,
   onGoUp,
   onNavigateBreadcrumb,
@@ -77,8 +81,14 @@ export function TopBar({
 
   return (
     <header className="topbar glass-panel" role="banner">
-      {/* Brand */}
-      <div className="brand">
+      {/* Brand (opens About SpaceLens) */}
+      <button
+        id="about-brand-btn"
+        className="brand-btn"
+        onClick={onOpenAbout}
+        title="About SpaceLens"
+        aria-label="About SpaceLens"
+      >
         <div className="brand-mark" aria-hidden="true">
           <svg width="26" height="26" viewBox="0 0 26 26" fill="none">
             <rect width="26" height="26" rx="8" fill={theme === 'dark' ? '#1c2432' : '#161b26'} />
@@ -88,8 +98,8 @@ export function TopBar({
             <rect x="4" y="16" width="10.5" height="6" rx="2.2" fill="#e2a74c" />
           </svg>
         </div>
-        <h1 className="brand-name">Canopy</h1>
-      </div>
+        <h1 className="brand-name">SpaceLens</h1>
+      </button>
 
       <div className="toolbar-divider" />
 
@@ -235,17 +245,29 @@ export function TopBar({
         )}
       </div>
 
-      {/* Scan Button */}
-      <button
-        id="scan-drive-btn"
-        className="scan-btn"
-        onClick={onRescan}
-        disabled={isScanning || !activeDrive}
-        title="Rescan current drive"
-      >
-        <RefreshCw size={13} className={isScanning ? 'spin' : undefined} />
-        {isScanning ? 'Scanning…' : 'Scan'}
-      </button>
+      {/* Scan / Cancel Button */}
+      {isScanning ? (
+        <button
+          id="cancel-scan-btn"
+          className="scan-btn"
+          onClick={onCancelScan}
+          title="Cancel current scan"
+        >
+          <X size={13} />
+          Cancel
+        </button>
+      ) : (
+        <button
+          id="scan-drive-btn"
+          className="scan-btn"
+          onClick={onRescan}
+          disabled={!activeDrive}
+          title="Rescan current drive"
+        >
+          <RefreshCw size={13} />
+          Scan
+        </button>
+      )}
 
       {/* Layout Mode */}
       <div className="segmented" role="group" aria-label="Workspace layout">

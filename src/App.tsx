@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Info, LayoutGrid, Zap } from 'lucide-react';
+import { Check, Info, LayoutGrid, Loader2, Zap } from 'lucide-react';
 import type {
   ActiveFilter,
+  DeleteItemResult,
   DiskNode,
   DriveInfo,
   FileCategory,
@@ -11,8 +12,23 @@ import type {
   ScanResult,
   ThemeMode,
 } from './types/disk';
-import { fetchDrives, isTauriRuntime, revealInFileManager, runDriveScan } from './lib/backend';
-import { buildTreeIndex, computeSubtreeStats, getBreadcrumbs } from './lib/treeUtils';
+import {
+  cancelActiveScan,
+  fetchDrives,
+  fetchSystemAccentColor,
+  isTauriRuntime,
+  permanentlyDeleteItems,
+  revealInFileManager,
+  runDriveScan,
+  trashItems,
+} from './lib/backend';
+import { applyAccentPalette } from './lib/accentColor';
+import {
+  buildTreeIndex,
+  computeSubtreeStats,
+  getBreadcrumbs,
+  pruneNodesByIds,
+} from './lib/treeUtils';
 import { formatBytes, formatCount } from './lib/categories';
 import { TopBar } from './components/TopBar';
 import { CapacityBar } from './components/CapacityBar';
@@ -20,10 +36,15 @@ import { Treemap } from './components/Treemap';
 import { TreeTable } from './components/TreeTable';
 import { InspectorRail, type RailTab } from './components/InspectorRail';
 import { ContextMenu, type ContextMenuState } from './components/ContextMenu';
+import {
+  AboutDialog,
+  DeleteConfirmDialog,
+  DeleteErrorsDialog,
+} from './components/ConfirmDialog';
 
 function getInitialTheme(): ThemeMode {
   try {
-    const saved = localStorage.getItem('canopy-theme');
+    const saved = localStorage.getItem('spacelens-theme');
     if (saved === 'light' || saved === 'dark') return saved;
   } catch {
     // ignore storage errors
@@ -34,8 +55,23 @@ function getInitialTheme(): ThemeMode {
   return 'light';
 }
 
+interface PendingDelete {
+  ids: number[];
+  paths: string[];
+  totalBytes: number;
+  permanent: boolean;
+}
+
+interface DeleteErrorReport {
+  succeededCount: number;
+  reclaimedBytes: number;
+  failures: DeleteItemResult[];
+}
+
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [systemAccent, setSystemAccent] = useState<string | null>(null);
+
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [isScanning, setIsScanning] = useState(false);
@@ -45,7 +81,8 @@ export function App() {
   const [history, setHistory] = useState<number[]>([]);
   const [zoomTrigger, setZoomTrigger] = useState(0);
 
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
+  const [primarySelectedId, setPrimarySelectedId] = useState<number | null>(null);
   const [hoveredId, setHoveredId] = useState<number | null>(null);
   const [activeFilter, setActiveFilter] = useState<ActiveFilter>({});
   const [searchText, setSearchText] = useState('');
@@ -55,65 +92,148 @@ export function App() {
   const [draggingSplit, setDraggingSplit] = useState(false);
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+  const [deleteErrors, setDeleteErrors] = useState<DeleteErrorReport | null>(null);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const primaryColRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
+  const preScanResultRef = useRef<ScanResult | null>(null);
+  const scanResultRef = useRef<ScanResult | null>(null);
+
+  useEffect(() => {
+    scanResultRef.current = scanResult;
+  }, [scanResult]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2300);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
   }, []);
 
-  // Apply theme to document root & persist
+  // Apply theme to document root & persist (SpaceLens key, no alias).
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     try {
-      localStorage.setItem('canopy-theme', theme);
+      localStorage.setItem('spacelens-theme', theme);
     } catch {
       // ignore
     }
-  }, [theme]);
+    // Re-apply startup accent with contrast adjustment for the active surface mode.
+    applyAccentPalette(systemAccent, theme);
+  }, [theme, systemAccent]);
 
-  const executeScan = useCallback(async (drive: DriveInfo, animate = true) => {
-    setIsScanning(true);
-    setScanProgress({
-      phase: 'Reading NTFS $MFT',
-      recordsScanned: 0,
-      totalRecordsEstimate: null,
-      elapsedMs: 0,
-      percent: 8,
-    });
-    try {
-      const result = await runDriveScan(drive, (p) => setScanProgress(p), animate);
-      setScanResult(result);
-      setZoomId(result.root.id);
-      setHistory([]);
-      setSelectedId(result.root.id);
-      setHoveredId(null);
-      setActiveFilter({});
-      setZoomTrigger((t) => t + 1);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Scan failed');
-    } finally {
-      setIsScanning(false);
-      setScanProgress(null);
-    }
-  }, [showToast]);
-
-  // Initial load
+  // Read Windows user accent color once at startup, asynchronously (non-blocking, no watcher).
   useEffect(() => {
-    let mounted = true;
-    fetchDrives().then((list) => {
-      if (!mounted || list.length === 0) return;
-      setDrives(list);
-      // Fast instant initial load so the treemap renders immediately without waiting
-      executeScan(list[0], false);
+    let active = true;
+    void fetchSystemAccentColor().then((hex) => {
+      if (active && hex) setSystemAccent(hex);
     });
     return () => {
-      mounted = false;
+      active = false;
+    };
+  }, []);
+
+  const handleCancelScan = useCallback(() => {
+    if (!scanAbortRef.current) return;
+    scanAbortRef.current.abort();
+    scanAbortRef.current = null;
+    void cancelActiveScan();
+    setIsScanning(false);
+    setScanProgress(null);
+    // Invariant: cancelling must not leave partial viz state stuck on screen.
+    const prev = preScanResultRef.current;
+    setScanResult(prev);
+    if (prev) {
+      setZoomId(prev.root.id);
+      setHistory([]);
+    }
+    showToast('Scan cancelled');
+  }, [showToast]);
+
+  const executeScan = useCallback(
+    async (drive: DriveInfo) => {
+      // Abort any prior in-flight scan cleanly.
+      if (scanAbortRef.current) {
+        scanAbortRef.current.abort();
+        void cancelActiveScan();
+      }
+
+      const controller = new AbortController();
+      scanAbortRef.current = controller;
+      preScanResultRef.current = scanResultRef.current;
+
+      setIsScanning(true);
+      setScanProgress({
+        phase: 'Scanning…',
+        recordsScanned: 0,
+        totalRecordsEstimate: null,
+        elapsedMs: 0,
+        percent: 4,
+      });
+
+      try {
+        const result = await runDriveScan(drive, {
+          signal: controller.signal,
+          onProgress: (p) => {
+            if (!controller.signal.aborted) setScanProgress(p);
+          },
+          onPartial: (partial) => {
+            if (controller.signal.aborted) return;
+            setScanResult(partial);
+            setZoomId((cur) => (cur === null || cur === partial.root.id ? partial.root.id : cur));
+          },
+        });
+        if (controller.signal.aborted) return;
+        setScanResult(result);
+        setZoomId(result.root.id);
+        setHistory([]);
+        setSelectedIds(new Set([result.root.id]));
+        setPrimarySelectedId(result.root.id);
+        setHoveredId(null);
+        setActiveFilter({});
+        setZoomTrigger((t) => t + 1);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        const msg = err instanceof Error ? err.message : 'Scan failed';
+        if (msg !== 'Scan cancelled') {
+          showToast(msg);
+        }
+        // Restore previous complete scan if one existed.
+        if (preScanResultRef.current) {
+          setScanResult(preScanResultRef.current);
+        }
+      } finally {
+        if (scanAbortRef.current === controller) {
+          scanAbortRef.current = null;
+          setIsScanning(false);
+          setScanProgress(null);
+        }
+      }
+    },
+    [showToast],
+  );
+
+  // Launch freeze fix: allow UI init + first paint to complete BEFORE fetching drives or scanning.
+  useEffect(() => {
+    let cancelled = false;
+    const rafId = window.requestAnimationFrame(() => {
+      window.setTimeout(() => {
+        if (cancelled) return;
+        void fetchDrives().then((list) => {
+          if (cancelled || list.length === 0) return;
+          setDrives(list);
+          void executeScan(list[0]);
+        });
+      }, 0);
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      scanAbortRef.current?.abort();
     };
   }, [executeScan]);
 
@@ -136,11 +256,24 @@ export function App() {
     return getBreadcrumbs(zoomNode.id, treeIndex);
   }, [zoomNode, treeIndex]);
 
-  // Recompute category, extension, and top-file stats for whichever folder is zoomed
   const subtreeStats = useMemo(() => {
     if (!zoomNode) return { extensions: [], categories: [], topFiles: [] };
     return computeSubtreeStats(zoomNode);
   }, [zoomNode]);
+
+  const handleSelectNode = useCallback((id: number, additive = false) => {
+    setPrimarySelectedId(id);
+    setSelectedIds((prev) => {
+      if (!additive) return new Set([id]);
+      const next = new Set(prev);
+      if (next.has(id) && next.size > 1) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }, []);
 
   const navigateToFolder = useCallback(
     (targetId: number) => {
@@ -149,7 +282,8 @@ export function App() {
       if (!target || !target.isDir || target.id === zoomId) return;
       if (zoomId !== null) setHistory((h) => [...h, zoomId]);
       setZoomId(target.id);
-      setSelectedId(target.id);
+      setSelectedIds(new Set([target.id]));
+      setPrimarySelectedId(target.id);
       setHoveredId(null);
       setZoomTrigger((t) => t + 1);
     },
@@ -162,7 +296,8 @@ export function App() {
       const next = prev.slice(0, -1);
       const dest = prev[prev.length - 1];
       setZoomId(dest);
-      setSelectedId(dest);
+      setSelectedIds(new Set([dest]));
+      setPrimarySelectedId(dest);
       setZoomTrigger((t) => t + 1);
       return next;
     });
@@ -174,11 +309,133 @@ export function App() {
     if (parentId !== undefined) navigateToFolder(parentId);
   }, [treeIndex, zoomId, navigateToFolder]);
 
-  // Auto-switch inspector to Search Results when typing a query
   const handleSearchChange = useCallback((val: string) => {
     setSearchText(val);
     if (val.trim().length > 0) setRailTab('files');
   }, []);
+
+  // Build delete prompt from current selection (excluding the drive root itself).
+  const requestDeleteSelection = useCallback(() => {
+    if (!scanResult || !treeIndex || selectedIds.size === 0 || isScanning) return;
+    const rootId = scanResult.root.id;
+    const targetIds: number[] = [];
+    for (const id of selectedIds) {
+      if (id === rootId) continue;
+      if (!treeIndex.byId.has(id)) continue;
+      // Avoid double-deleting a child if an ancestor folder is already selected.
+      let coveredByAncestor = false;
+      let cur = treeIndex.parentById.get(id);
+      while (cur !== undefined) {
+        if (selectedIds.has(cur) && cur !== rootId) {
+          coveredByAncestor = true;
+          break;
+        }
+        cur = treeIndex.parentById.get(cur);
+      }
+      if (!coveredByAncestor) targetIds.push(id);
+    }
+
+    if (targetIds.length === 0) {
+      showToast('Select one or more files or folders to delete');
+      return;
+    }
+
+    const paths = targetIds.map((id) => treeIndex.pathById.get(id) ?? '');
+    const totalBytes = targetIds.reduce(
+      (sum, id) => sum + (treeIndex.byId.get(id)?.size ?? 0),
+      0,
+    );
+    setPendingDelete({ ids: targetIds, paths, totalBytes, permanent: false });
+  }, [scanResult, treeIndex, selectedIds, isScanning, showToast]);
+
+  const executePendingDelete = useCallback(async () => {
+    if (!pendingDelete || !scanResult || !treeIndex) return;
+    const req = pendingDelete;
+    setPendingDelete(null);
+
+    const results = req.permanent
+      ? await permanentlyDeleteItems(req.paths)
+      : await trashItems(req.paths);
+
+    const pathToId = new Map<string, number>();
+    req.ids.forEach((id, i) => pathToId.set(req.paths[i], id));
+
+    const removedIds = new Set<number>();
+    let reclaimedBytes = 0;
+    const trashUnavailableItems: DeleteItemResult[] = [];
+    const hardFailures: DeleteItemResult[] = [];
+
+    for (const r of results) {
+      const id = pathToId.get(r.path);
+      if (r.ok && id !== undefined) {
+        removedIds.add(id);
+        reclaimedBytes += treeIndex.byId.get(id)?.size ?? 0;
+      } else if (!req.permanent && r.trashUnavailable) {
+        trashUnavailableItems.push(r);
+      } else {
+        hardFailures.push(r);
+      }
+    }
+
+    if (removedIds.size > 0) {
+      const nextRoot = pruneNodesByIds(scanResult.root, removedIds);
+      const nextStats = computeSubtreeStats(nextRoot);
+      const updatedDrive: DriveInfo = {
+        ...scanResult.drive,
+        usedBytes: Math.max(0, scanResult.drive.usedBytes - reclaimedBytes),
+        freeBytes:
+          scanResult.drive.totalBytes > 0
+            ? Math.min(scanResult.drive.totalBytes, scanResult.drive.freeBytes + reclaimedBytes)
+            : scanResult.drive.freeBytes + reclaimedBytes,
+      };
+      setScanResult({
+        ...scanResult,
+        drive: updatedDrive,
+        root: nextRoot,
+        totalFiles: nextRoot.files,
+        totalFolders: nextRoot.folders,
+        extensions: nextStats.extensions,
+        topFiles: nextStats.topFiles.slice(0, 250),
+      });
+      setSelectedIds(new Set());
+      setPrimarySelectedId(null);
+      if (zoomId !== null && removedIds.has(zoomId)) {
+        setZoomId(nextRoot.id);
+      }
+    }
+
+    // If Trash was unavailable on any item, explicitly prompt before permanent delete.
+    if (trashUnavailableItems.length > 0) {
+      const uIds = trashUnavailableItems
+        .map((r) => pathToId.get(r.path))
+        .filter((id): id is number => id !== undefined);
+      const uPaths = trashUnavailableItems.map((r) => r.path);
+      const uBytes = uIds.reduce((sum, id) => sum + (treeIndex.byId.get(id)?.size ?? 0), 0);
+      if (removedIds.size > 0) {
+        showToast(
+          `Moved ${removedIds.size} item${removedIds.size === 1 ? '' : 's'} to Trash (${formatBytes(reclaimedBytes)} reclaimed)`,
+        );
+      }
+      setPendingDelete({ ids: uIds, paths: uPaths, totalBytes: uBytes, permanent: true });
+      return;
+    }
+
+    if (hardFailures.length > 0) {
+      setDeleteErrors({
+        succeededCount: removedIds.size,
+        reclaimedBytes,
+        failures: hardFailures,
+      });
+      return;
+    }
+
+    if (removedIds.size > 0) {
+      const verb = req.permanent ? 'Permanently deleted' : 'Moved to Trash:';
+      showToast(
+        `${verb} ${removedIds.size} item${removedIds.size === 1 ? '' : 's'} · ${formatBytes(reclaimedBytes)} reclaimed`,
+      );
+    }
+  }, [pendingDelete, scanResult, treeIndex, zoomId, showToast]);
 
   // Resizable split drag handling
   useEffect(() => {
@@ -206,6 +463,8 @@ export function App() {
     function onKeyDown(e: KeyboardEvent) {
       const target = e.target as HTMLElement | null;
       const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
+
+      if (pendingDelete || deleteErrors || aboutOpen) return;
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -238,7 +497,10 @@ export function App() {
 
       if (isInput) return;
 
-      if (e.altKey && e.key === 'ArrowLeft') {
+      if (e.key === 'Delete') {
+        e.preventDefault();
+        requestDeleteSelection();
+      } else if (e.altKey && e.key === 'ArrowLeft') {
         e.preventDefault();
         handleGoBack();
       } else if (e.key === 'Backspace') {
@@ -250,7 +512,17 @@ export function App() {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeFilter, contextMenu, handleGoBack, handleGoUp, searchText]);
+  }, [
+    aboutOpen,
+    activeFilter,
+    contextMenu,
+    deleteErrors,
+    handleGoBack,
+    handleGoUp,
+    pendingDelete,
+    requestDeleteSelection,
+    searchText,
+  ]);
 
   const handleToggleCategory = useCallback((category: FileCategory) => {
     setActiveFilter((prev) =>
@@ -267,7 +539,6 @@ export function App() {
       if (!treeIndex) return;
       const parentId = treeIndex.parentById.get(file.id);
       if (parentId !== undefined && zoomNode && parentId !== zoomNode.id) {
-        // Jump into parent only if current zoom does not contain this node
         let cur: number | undefined = parentId;
         let inside = false;
         while (cur !== undefined) {
@@ -282,9 +553,9 @@ export function App() {
           setZoomTrigger((t) => t + 1);
         }
       }
-      setSelectedId(file.id);
+      handleSelectNode(file.id, false);
     },
-    [treeIndex, zoomNode],
+    [treeIndex, zoomNode, handleSelectNode],
   );
 
   const handleCopyPath = useCallback(
@@ -318,20 +589,21 @@ export function App() {
     (x: number, y: number, node: DiskNode) => {
       if (!treeIndex) return;
       const path = treeIndex.pathById.get(node.id) ?? node.name;
-      setContextMenu({ x, y, node, path });
+      const count = selectedIds.has(node.id) ? selectedIds.size : 1;
+      setContextMenu({ x, y, node, path, selectedCount: count });
     },
-    [treeIndex],
+    [treeIndex, selectedIds],
   );
 
   const selectedNode =
-    selectedId !== null && treeIndex ? (treeIndex.byId.get(selectedId) ?? null) : null;
+    primarySelectedId !== null && treeIndex
+      ? (treeIndex.byId.get(primarySelectedId) ?? null)
+      : null;
   const selectedPath =
     selectedNode && treeIndex ? (treeIndex.pathById.get(selectedNode.id) ?? selectedNode.name) : '';
 
   const isZoomed = Boolean(scanResult && zoomNode && zoomNode.id !== scanResult.root.id);
-  const canGoUp = Boolean(
-    zoomNode && treeIndex && treeIndex.parentById.has(zoomNode.id),
-  );
+  const canGoUp = Boolean(zoomNode && treeIndex && treeIndex.parentById.has(zoomNode.id));
 
   return (
     <div className="app-shell">
@@ -347,8 +619,10 @@ export function App() {
         searchInputRef={searchInputRef}
         layoutMode={layoutMode}
         theme={theme}
-        onSelectDrive={(drive) => executeScan(drive, true)}
-        onRescan={() => scanResult && executeScan(scanResult.drive, true)}
+        onSelectDrive={(drive) => void executeScan(drive)}
+        onRescan={() => scanResult && void executeScan(scanResult.drive)}
+        onCancelScan={handleCancelScan}
+        onOpenAbout={() => setAboutOpen(true)}
         onGoBack={handleGoBack}
         onGoUp={handleGoUp}
         onNavigateBreadcrumb={navigateToFolder}
@@ -375,7 +649,7 @@ export function App() {
 
       <main className="workspace">
         <div className="primary-column" ref={primaryColRef}>
-          {layoutMode !== 'tree' && scanResult && zoomNode && treeIndex && (
+          {layoutMode !== 'tree' && (
             <section
               className="treemap-pane glass-panel"
               style={{
@@ -388,30 +662,47 @@ export function App() {
                   <LayoutGrid size={13} />
                   Treemap
                   <span className="pane-subtitle">
-                    · Click to select, double-click folder to zoom
+                    · Click to select, Ctrl+Click multi-select, double-click folder to zoom
                   </span>
                 </div>
-                <span className="pane-subtitle mono">
-                  {formatBytes(zoomNode.size)} · {formatCount(zoomNode.files)} files
-                </span>
+                {zoomNode && (
+                  <span className="pane-subtitle mono">
+                    {formatBytes(zoomNode.size)} · {formatCount(zoomNode.files)} files
+                  </span>
+                )}
               </div>
-              <Treemap
-                root={zoomNode}
-                driveTotalBytes={scanResult.drive.totalBytes}
-                index={treeIndex}
-                theme={theme}
-                selectedId={selectedId}
-                hoveredId={hoveredId}
-                activeFilter={activeFilter}
-                searchText={searchText}
-                isScanning={isScanning}
-                scanProgress={scanProgress}
-                zoomTrigger={zoomTrigger}
-                onSelect={setSelectedId}
-                onHover={setHoveredId}
-                onZoom={(node) => navigateToFolder(node.id)}
-                onContextMenu={openContextMenu}
-              />
+
+              {scanResult && zoomNode && treeIndex ? (
+                <Treemap
+                  root={zoomNode}
+                  driveTotalBytes={scanResult.drive.totalBytes}
+                  index={treeIndex}
+                  theme={theme}
+                  accentHex={systemAccent}
+                  selectedIds={selectedIds}
+                  hoveredId={hoveredId}
+                  activeFilter={activeFilter}
+                  searchText={searchText}
+                  isScanning={isScanning}
+                  scanProgress={scanProgress}
+                  zoomTrigger={zoomTrigger}
+                  onSelect={handleSelectNode}
+                  onHover={setHoveredId}
+                  onZoom={(node) => navigateToFolder(node.id)}
+                  onContextMenu={openContextMenu}
+                  onCancelScan={handleCancelScan}
+                />
+              ) : (
+                <div className="treemap-stage">
+                  <div className="skeleton-grid" aria-hidden="true">
+                    <div className="skeleton-tile" />
+                    <div className="skeleton-tile" />
+                    <div className="skeleton-tile" />
+                    <div className="skeleton-tile" />
+                    <div className="skeleton-tile" />
+                  </div>
+                </div>
+              )}
             </section>
           )}
 
@@ -433,11 +724,12 @@ export function App() {
               <TreeTable
                 root={zoomNode}
                 index={treeIndex}
-                selectedId={selectedId}
+                selectedIds={selectedIds}
+                primarySelectedId={primarySelectedId}
                 hoveredId={hoveredId}
                 activeFilter={activeFilter}
                 searchText={searchText}
-                onSelect={setSelectedId}
+                onSelect={handleSelectNode}
                 onHover={setHoveredId}
                 onZoom={(node) => navigateToFolder(node.id)}
                 onContextMenu={openContextMenu}
@@ -454,7 +746,7 @@ export function App() {
           files={subtreeStats.topFiles}
           activeFilter={activeFilter}
           searchText={searchText}
-          selectedId={selectedId}
+          selectedId={primarySelectedId}
           onToggleCategory={handleToggleCategory}
           onToggleExt={handleToggleExt}
           onClearFilter={() => {
@@ -468,7 +760,18 @@ export function App() {
 
       <footer className="status-bar">
         <div className="status-left">
-          {scanResult?.mode === 'mft' || !isTauriRuntime() ? (
+          {isScanning ? (
+            <span className="scan-pill" role="status" aria-live="polite">
+              <Loader2 size={11} className="spin" />
+              <span>Scanning…</span>
+              {scanProgress && scanProgress.recordsScanned > 0 && (
+                <span className="mono">{formatCount(scanProgress.recordsScanned)}</span>
+              )}
+              <button className="scan-cancel-inline" onClick={handleCancelScan}>
+                Cancel
+              </button>
+            </span>
+          ) : scanResult?.mode === 'mft' || !isTauriRuntime() ? (
             <span className="mft-pill">
               <Zap size={9} fill="currentColor" strokeWidth={0} />
               {isTauriRuntime() ? 'NTFS MFT Active' : 'Preview Mode · NTFS MFT Engine Ready'}
@@ -487,14 +790,22 @@ export function App() {
               {scanResult?.warning ? 'Fallback Mode (hover for reason)' : 'Parallel FS Fallback'}
             </span>
           )}
-          {selectedNode && (
-            <span className="status-selection mono" title={selectedPath}>
-              {selectedPath} ({formatBytes(selectedNode.size)})
-            </span>
+
+          {selectedIds.size > 1 ? (
+            <span className="status-selection mono">{selectedIds.size} items selected</span>
+          ) : (
+            selectedNode && (
+              <span className="status-selection mono" title={selectedPath}>
+                {selectedPath} ({formatBytes(selectedNode.size)})
+              </span>
+            )
           )}
         </div>
 
         <div className="status-right">
+          <span className="shortcut-pill hide-md">
+            <span className="kbd-hint">Del</span> trash
+          </span>
           <span className="shortcut-pill hide-md">
             <span className="kbd-hint">/</span> search
           </span>
@@ -517,8 +828,30 @@ export function App() {
           onReveal={handleReveal}
           onFilterExt={(ext) => setActiveFilter({ ext })}
           onClearFilter={() => setActiveFilter({})}
+          onDelete={requestDeleteSelection}
         />
       )}
+
+      {pendingDelete && (
+        <DeleteConfirmDialog
+          itemCount={pendingDelete.ids.length}
+          totalBytes={pendingDelete.totalBytes}
+          permanent={pendingDelete.permanent}
+          onCancel={() => setPendingDelete(null)}
+          onConfirm={() => void executePendingDelete()}
+        />
+      )}
+
+      {deleteErrors && (
+        <DeleteErrorsDialog
+          succeededCount={deleteErrors.succeededCount}
+          reclaimedBytes={deleteErrors.reclaimedBytes}
+          failures={deleteErrors.failures}
+          onClose={() => setDeleteErrors(null)}
+        />
+      )}
+
+      {aboutOpen && <AboutDialog theme={theme} onClose={() => setAboutOpen(false)} />}
 
       {toast && (
         <div className="toast" role="status" aria-live="polite">

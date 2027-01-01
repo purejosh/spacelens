@@ -22,17 +22,19 @@ interface TreemapProps {
   driveTotalBytes: number;
   index: TreeIndex;
   theme: ThemeMode;
-  selectedId: number | null;
+  accentHex: string | null;
+  selectedIds: Set<number>;
   hoveredId: number | null;
   activeFilter: ActiveFilter;
   searchText: string;
   isScanning: boolean;
   scanProgress: ScanProgress | null;
   zoomTrigger: number;
-  onSelect: (id: number) => void;
+  onSelect: (id: number, additive?: boolean) => void;
   onHover: (id: number | null) => void;
   onZoom: (node: DiskNode) => void;
   onContextMenu: (x: number, y: number, node: DiskNode) => void;
+  onCancelScan: () => void;
 }
 
 function drawRoundedRect(
@@ -66,7 +68,8 @@ export function Treemap({
   driveTotalBytes,
   index,
   theme,
-  selectedId,
+  accentHex,
+  selectedIds,
   hoveredId,
   activeFilter,
   searchText,
@@ -77,6 +80,7 @@ export function Treemap({
   onHover,
   onZoom,
   onContextMenu,
+  onCancelScan,
 }: TreemapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -148,13 +152,16 @@ export function Treemap({
     const groupBorder = isLight ? 'rgba(15, 23, 42, 0.085)' : 'rgba(255, 255, 255, 0.09)';
     const groupHeaderColor = isLight ? 'rgba(15, 23, 42, 0.72)' : 'rgba(226, 232, 240, 0.78)';
     const groupSubColor = isLight ? 'rgba(15, 23, 42, 0.44)' : 'rgba(148, 163, 184, 0.62)';
-    const accentColor = isLight ? '#2563eb' : '#60a5fa';
+    const computedAccent = getComputedStyle(document.documentElement)
+      .getPropertyValue('--accent')
+      .trim();
+    const accentColor = computedAccent || (isLight ? '#2563eb' : '#60a5fa');
 
     // Draw group containers first (by depth), then leaf tiles
     for (const r of rects) {
       const matched = matchMap ? (matchMap.get(r.node.id) ?? false) : true;
       const isHovered = r.node.id === hoveredId;
-      const isSelected = r.node.id === selectedId;
+      const isSelected = selectedIds.has(r.node.id);
 
       if (r.isGroup) {
         const radius = r.depth === 0 ? 10 : 7;
@@ -280,7 +287,7 @@ export function Treemap({
 
       ctx.restore();
     }
-  }, [rects, size.w, size.h, theme, hoveredId, selectedId, matchMap]);
+  }, [rects, size.w, size.h, theme, accentHex, hoveredId, selectedIds, matchMap]);
 
   function hitTest(clientX: number, clientY: number): TreemapRect | null {
     const canvas = canvasRef.current;
@@ -317,7 +324,7 @@ export function Treemap({
 
   function handleClick(e: React.MouseEvent<HTMLCanvasElement>) {
     const hit = hitTest(e.clientX, e.clientY);
-    if (hit) onSelect(hit.node.id);
+    if (hit) onSelect(hit.node.id, e.ctrlKey || e.metaKey);
   }
 
   function handleDoubleClick(e: React.MouseEvent<HTMLCanvasElement>) {
@@ -335,7 +342,9 @@ export function Treemap({
     e.preventDefault();
     const hit = hitTest(e.clientX, e.clientY);
     if (hit) {
-      onSelect(hit.node.id);
+      if (!selectedIds.has(hit.node.id)) {
+        onSelect(hit.node.id, false);
+      }
       onContextMenu(e.clientX, e.clientY, hit.node);
     }
   }
@@ -349,12 +358,14 @@ export function Treemap({
     ? Math.min(window.innerHeight - 196, Math.max(12, pointer.y + 16))
     : 0;
 
+  const hasPartialContent = (root.children?.length ?? 0) > 0;
+
   return (
     <div className="treemap-stage" ref={containerRef}>
       <canvas
         key={`${zoomTrigger}-${root.id}`}
         ref={canvasRef}
-        id="canopy-treemap-canvas"
+        id="spacelens-treemap-canvas"
         className="treemap-canvas zoom-anim"
         onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}
@@ -364,31 +375,28 @@ export function Treemap({
         aria-label="Interactive disk space treemap"
       />
 
-      {isScanning && (
-        <div className="scan-overlay" role="status" aria-live="polite">
-          <div className="scan-progress-card">
-            <div className="scan-progress-title">
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                <Loader2 size={15} className="spin" />
-                {scanProgress?.phase ?? 'Reading NTFS $MFT'}
-              </span>
-              <span className="mono">{Math.round(scanProgress?.percent ?? 18)}%</span>
-            </div>
-            <div className="scan-progress-bar">
-              <div
-                className="scan-progress-fill"
-                style={{ width: `${Math.max(8, scanProgress?.percent ?? 18)}%` }}
-              />
-            </div>
-            <div className="scan-progress-meta mono">
-              <span>{formatCount(scanProgress?.recordsScanned ?? 0)} records</span>
-              <span>{scanProgress?.elapsedMs ?? 0}ms</span>
-            </div>
-          </div>
+      {isScanning && !hasPartialContent && (
+        <div className="skeleton-grid" aria-hidden="true">
+          <div className="skeleton-tile" />
+          <div className="skeleton-tile" />
+          <div className="skeleton-tile" />
+          <div className="skeleton-tile" />
+          <div className="skeleton-tile" />
         </div>
       )}
 
-      {tooltip && !isScanning && (
+      {isScanning && (
+        <div className="treemap-streaming-badge" role="status" aria-live="polite">
+          <Loader2 size={13} className="spin" />
+          <span>{scanProgress?.phase ?? 'Scanning…'}</span>
+          <span className="mono">{formatCount(scanProgress?.recordsScanned ?? 0)}</span>
+          <button className="scan-cancel-inline" onClick={onCancelScan}>
+            Cancel
+          </button>
+        </div>
+      )}
+
+      {tooltip && (
         <div
           className="treemap-tooltip"
           style={{ left: tooltipLeft, top: tooltipTop }}

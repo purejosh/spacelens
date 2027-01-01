@@ -1386,3 +1386,268 @@ button {
     width: 185px;
   }
 }
+
+/* ===========================
+   STREAMING SCAN & SKELETON
+   =========================== */
+.scan-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 7px 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.scan-cancel-inline {
+  margin-left: 3px;
+  padding: 0 5px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--glass-bg-strong);
+  color: var(--text-primary);
+  font-size: 10px;
+  font-weight: 650;
+  transition: background 120ms ease;
+}
+
+.scan-cancel-inline:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.treemap-streaming-badge {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--shadow-md);
+  font-size: 11.5px;
+  font-weight: 560;
+  color: var(--text-primary);
+  z-index: 15;
+}
+
+.skeleton-grid {
+  position: absolute;
+  inset: 10px;
+  display: grid;
+  grid-template-columns: 1.8fr 1.1fr 0.9fr;
+  grid-template-rows: 1.4fr 1fr;
+  gap: 8px;
+}
+
+.skeleton-tile {
+  border-radius: 10px;
+  background: linear-gradient(
+    90deg,
+    var(--glass-bg-subtle) 25%,
+    var(--glass-bg-hover) 50%,
+    var(--glass-bg-subtle) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+  border: 1px solid var(--glass-border);
+}
+
+.skeleton-tile:first-child {
+  grid-row: span 2;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.brand-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px 3px 4px;
+  border-radius: var(--radius-sm);
+  transition: background 140ms ease;
+}
+
+.brand-btn:hover {
+  background: var(--glass-bg-hover);
+}
+
+.menu-item.danger {
+  color: var(--danger);
+}
+
+.menu-item.danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* ===========================
+   FROSTED MODALS (Delete / About)
+   =========================== */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(10, 14, 22, 0.36);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  z-index: 400;
+  animation: fadeIn 140ms ease;
+}
+
+.modal-card {
+  width: min(440px, 94vw);
+  padding: 18px 20px;
+  background: var(--glass-bg-strong);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  animation: popIn 160ms var(--ease-spring);
+}
+
+.modal-card.modal-wide {
+  width: min(560px, 94vw);
+}
+
+.modal-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.modal-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+
+.modal-icon.danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.modal-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+}
+
+.modal-desc {
+  margin: 0;
+  font-size: 12.2px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.modal-btn {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: opacity 130ms ease, background 130ms ease, box-shadow 130ms ease;
+}
+
+.modal-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.modal-btn.secondary {
+  background: var(--glass-bg-hover);
+  border: 1px solid var(--glass-border-strong);
+  color: var(--text-primary);
+}
+
+.modal-btn.secondary:hover {
+  background: var(--glass-bg-active);
+}
+
+.modal-btn.danger {
+  background: var(--danger);
+  color: #ffffff;
+}
+
+.modal-btn.danger:hover {
+  opacity: 0.92;
+}
+
+.modal-error-list {
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--glass-border);
+}
+
+.modal-error-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.modal-error-item:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.modal-error-path {
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modal-error-msg {
+  color: var(--danger);
+}
+

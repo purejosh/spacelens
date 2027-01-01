@@ -32,13 +32,13 @@ jobs:
         with:
           workspaces: |
             ./src-tauri -> target
-            ./canopy-core -> target
+            ./spacelens-core -> target
 
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Run canopy-core unit tests
-        working-directory: canopy-core
+      - name: Run spacelens-core unit tests
+        working-directory: spacelens-core
         run: cargo test
 
       - name: Build Tauri Windows installers (.exe & .msi)
@@ -47,7 +47,7 @@ jobs:
       - name: Upload Windows installers
         uses: actions/upload-artifact@v4
         with:
-          name: Canopy-Windows-Installers
+          name: SpaceLens-Windows-Installers
           path: |
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi
@@ -91,13 +91,13 @@ jobs:
         with:
           workspaces: |
             ./src-tauri -> target
-            ./canopy-core -> target
+            ./spacelens-core -> target
 
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Run canopy-core unit tests
-        working-directory: canopy-core
+      - name: Run spacelens-core unit tests
+        working-directory: spacelens-core
         run: cargo test
 
       - name: Build Tauri Linux installers (.AppImage & .deb)
@@ -106,7 +106,7 @@ jobs:
       - name: Upload Linux installers
         uses: actions/upload-artifact@v4
         with:
-          name: Canopy-Linux-Installers
+          name: SpaceLens-Linux-Installers
           path: |
             src-tauri/target/release/bundle/appimage/*.AppImage
             src-tauri/target/release/bundle/deb/*.deb

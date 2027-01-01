@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Copy, ExternalLink, Filter, FolderOpen, RotateCcw } from 'lucide-react';
+import { Copy, ExternalLink, Filter, FolderOpen, RotateCcw, Trash2 } from 'lucide-react';
 import type { DiskNode } from '../types/disk';
 
 export interface ContextMenuState {
@@ -7,6 +7,7 @@ export interface ContextMenuState {
   y: number;
   node: DiskNode;
   path: string;
+  selectedCount: number;
 }
 
 interface ContextMenuProps {
@@ -18,6 +19,7 @@ interface ContextMenuProps {
   onReveal: (path: string) => void;
   onFilterExt: (ext: string) => void;
   onClearFilter: () => void;
+  onDelete: () => void;
 }
 
 export function ContextMenu({
@@ -29,6 +31,7 @@ export function ContextMenu({
   onReveal,
   onFilterExt,
   onClearFilter,
+  onDelete,
 }: ContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
 
@@ -48,7 +51,9 @@ export function ContextMenu({
   }, [onClose]);
 
   const left = Math.min(window.innerWidth - 220, Math.max(8, menu.x));
-  const top = Math.min(window.innerHeight - 190, Math.max(8, menu.y));
+  const top = Math.min(window.innerHeight - 230, Math.max(8, menu.y));
+  const deleteLabel =
+    menu.selectedCount > 1 ? `Delete ${menu.selectedCount} items…` : 'Delete';
 
   return (
     <div
@@ -122,6 +127,19 @@ export function ContextMenu({
           Reset active filter
         </button>
       )}
+      <div className="menu-sep" />
+      <button
+        id="context-delete-btn"
+        className="menu-item danger"
+        role="menuitem"
+        onClick={() => {
+          onDelete();
+          onClose();
+        }}
+      >
+        <Trash2 size={14} />
+        {deleteLabel}
+      </button>
     </div>
   );
 }

@@ -9,31 +9,49 @@ use crate::models::{RawEntry, ScanProgress};
 
 /// Fast parallel directory walker used when direct NTFS MFT access is unavailable
 /// (non-NTFS drives, network shares, non-elevated Windows runs, or Unix dev hosts).
-pub fn scan_path_parallel<F>(root: &Path, mut on_progress: F) -> Result<Vec<RawEntry>, String>
+pub fn scan_path_parallel<F, P>(
+    root: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut on_progress: F,
+    mut on_partial: P,
+) -> Result<Vec<RawEntry>, String>
 where
     F: FnMut(ScanProgress),
+    P: FnMut(&[RawEntry]),
 {
     if !root.exists() {
         return Err(format!("Path does not exist: {}", root.display()));
     }
 
     let start = Instant::now();
+    let mut last_partial = Instant::now();
     let next_id = AtomicU64::new(1);
     let mut entries = Vec::with_capacity(16_384);
     let mut current_level: Vec<(u64, std::path::PathBuf)> = vec![(0, root.to_path_buf())];
 
     while !current_level.is_empty() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Scan cancelled".into());
+        }
+
         let level_results: Vec<(Vec<RawEntry>, Vec<(u64, std::path::PathBuf)>)> = current_level
             .par_iter()
             .map(|(parent_id, dir_path)| {
                 let mut local_entries = Vec::new();
                 let mut next_dirs = Vec::new();
 
+                if cancel.load(Ordering::Relaxed) {
+                    return (local_entries, next_dirs);
+                }
+
                 let Ok(read_dir) = fs::read_dir(dir_path) else {
                     return (local_entries, next_dirs);
                 };
 
                 for item in read_dir.flatten() {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let path = item.path();
                     let name = item.file_name().to_string_lossy().into_owned();
                     let Ok(ft) = item.file_type() else {
@@ -96,6 +114,10 @@ where
             })
             .collect();
 
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Scan cancelled".into());
+        }
+
         let mut next_level = Vec::new();
         for (mut local, mut subdirs) in level_results {
             entries.append(&mut local);
@@ -110,6 +132,11 @@ where
             elapsed_ms: start.elapsed().as_millis() as u64,
             percent: 0.0,
         });
+
+        if last_partial.elapsed().as_millis() >= 450 && !entries.is_empty() {
+            on_partial(&entries);
+            last_partial = Instant::now();
+        }
     }
 
     Ok(entries)

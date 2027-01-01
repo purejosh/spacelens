@@ -104,3 +104,12 @@ export interface TreemapRect {
   parentId: number;
   parentSize: number;
 }
+
+export interface DeleteItemResult {
+  path: string;
+  ok: boolean;
+  error?: string | null;
+  trashUnavailable: boolean;
+  usedPermanent: boolean;
+}
+

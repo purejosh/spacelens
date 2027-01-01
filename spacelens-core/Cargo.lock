@@ -3,15 +3,6 @@
 version = 4
 
 [[package]]
-name = "canopy-core"
-version = "0.1.0"
-dependencies = [
- "rayon",
- "serde",
- "windows-sys",
-]
-
-[[package]]
 name = "crossbeam-deque"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -108,6 +99,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "spacelens-core"
+version = "1.1.0"
+dependencies = [
+ "rayon",
+ "serde",
+ "windows-sys",
 ]
 
 [[package]]

@@ -19,11 +19,12 @@ import { nodeMatchesFilter, parseSearchQuery, sortNodes, type TreeIndex } from '
 interface TreeTableProps {
   root: DiskNode;
   index: TreeIndex;
-  selectedId: number | null;
+  selectedIds: Set<number>;
+  primarySelectedId: number | null;
   hoveredId: number | null;
   activeFilter: ActiveFilter;
   searchText: string;
-  onSelect: (id: number) => void;
+  onSelect: (id: number, additive?: boolean) => void;
   onHover: (id: number | null) => void;
   onZoom: (node: DiskNode) => void;
   onContextMenu: (x: number, y: number, node: DiskNode) => void;
@@ -44,7 +45,8 @@ const DEFAULT_PAGE = 25;
 export function TreeTable({
   root,
   index,
-  selectedId,
+  selectedIds,
+  primarySelectedId,
   hoveredId,
   activeFilter,
   searchText,
@@ -63,9 +65,9 @@ export function TreeTable({
   const effectiveExpanded = useMemo(() => {
     const next = new Set(expanded);
     next.add(root.id);
-    if (selectedId !== null) {
+    if (primarySelectedId !== null) {
       const ancestors: number[] = [];
-      let cur = index.parentById.get(selectedId);
+      let cur = index.parentById.get(primarySelectedId);
       let reachedRoot = cur === root.id;
       while (cur !== undefined && cur !== root.id) {
         ancestors.push(cur);
@@ -77,17 +79,17 @@ export function TreeTable({
       }
     }
     return next;
-  }, [expanded, root.id, selectedId, index]);
+  }, [expanded, root.id, primarySelectedId, index]);
 
   // Smoothly scroll the selected row into view when selected from treemap or search
   useEffect(() => {
-    if (selectedId === null) return;
+    if (primarySelectedId === null) return;
     const timer = window.setTimeout(() => {
-      const el = rowRefs.current.get(selectedId);
+      const el = rowRefs.current.get(primarySelectedId);
       el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }, 30);
     return () => window.clearTimeout(timer);
-  }, [selectedId]);
+  }, [primarySelectedId]);
 
   const parsedQuery = useMemo(() => parseSearchQuery(searchText), [searchText]);
   const hasFiltering = Boolean(
@@ -226,7 +228,7 @@ export function TreeTable({
 
           const node = row.node!;
           const isExp = effectiveExpanded.has(node.id);
-          const isSel = node.id === selectedId;
+          const isSel = selectedIds.has(node.id);
           const isHov = node.id === hoveredId;
           const pct = Math.min(100, (node.size / row.parentSize) * 100);
           const matched = !hasFiltering || nodeMatchesFilter(node, activeFilter, parsedQuery);
@@ -243,13 +245,13 @@ export function TreeTable({
               aria-expanded={node.isDir ? isExp : undefined}
               aria-selected={isSel}
               className={`tree-row ${node.isDir ? 'dir' : ''} ${isSel ? 'selected' : ''} ${isHov ? 'hovered' : ''} ${matched ? '' : 'dimmed'}`}
-              onClick={() => onSelect(node.id)}
+              onClick={(e) => onSelect(node.id, e.ctrlKey || e.metaKey)}
               onDoubleClick={() => node.isDir && onZoom(node)}
               onMouseEnter={() => onHover(node.id)}
               onMouseLeave={() => onHover(null)}
               onContextMenu={(e) => {
                 e.preventDefault();
-                onSelect(node.id);
+                if (!selectedIds.has(node.id)) onSelect(node.id, false);
                 onContextMenu(e.clientX, e.clientY, node);
               }}
             >

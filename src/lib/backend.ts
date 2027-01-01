@@ -1,4 +1,4 @@
-import type { DriveInfo, ScanProgress, ScanResult } from '../types/disk';
+import type { DeleteItemResult, DriveInfo, ScanProgress, ScanResult } from '../types/disk';
 import { getDemoDrives, getDemoScan } from '../data/mockDrives';
 
 declare global {
@@ -27,49 +27,159 @@ export async function fetchAdminStatus(): Promise<boolean> {
   return true;
 }
 
+/**
+ * Startup-only, non-blocking read of the Windows accent color.
+ * Returns null on non-Windows platforms or when unavailable.
+ */
+export async function fetchSystemAccentColor(): Promise<string | null> {
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<string | null>('get_system_accent_color');
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function cancelActiveScan(): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('cancel_scan');
+    } catch {
+      // ignore if no active scan
+    }
+  }
+}
+
 export async function runDriveScan(
   drive: DriveInfo,
-  onProgress?: (progress: ScanProgress) => void,
-  simulateAnimation = false,
+  options: {
+    onProgress?: (progress: ScanProgress) => void;
+    onPartial?: (partial: ScanResult) => void;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<ScanResult> {
+  const { onProgress, onPartial, signal } = options;
+
   if (isTauriRuntime()) {
     const { invoke } = await import('@tauri-apps/api/core');
     const { listen } = await import('@tauri-apps/api/event');
-    let unlisten: (() => void) | undefined;
+    const unlisteners: Array<() => void> = [];
+
     if (onProgress) {
-      unlisten = await listen<ScanProgress>('scan-progress', (ev) => {
-        onProgress(ev.payload);
-      });
+      unlisteners.push(
+        await listen<ScanProgress>('scan-progress', (ev) => {
+          if (!signal?.aborted) onProgress(ev.payload);
+        }),
+      );
     }
+    if (onPartial) {
+      unlisteners.push(
+        await listen<ScanResult>('scan-partial', (ev) => {
+          if (!signal?.aborted) onPartial(ev.payload);
+        }),
+      );
+    }
+
+    const onAbort = () => {
+      void invoke('cancel_scan').catch(() => {});
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
     try {
       return await invoke<ScanResult>('scan_drive', { drive });
     } finally {
-      unlisten?.();
+      signal?.removeEventListener('abort', onAbort);
+      for (const un of unlisteners) un();
     }
   }
 
-  const result = getDemoScan(drive.id);
+  // Browser preview mode: stream partial top-level folders incrementally so the UI
+  // demonstrates non-blocking launch, live streaming, and clean cancellation.
+  const full = getDemoScan(drive.id);
+  const allChildren = full.root.children ?? [];
+  const totalEst = full.totalFiles + full.totalFolders;
+  const steps = Math.max(3, Math.min(6, allChildren.length));
 
-  if (simulateAnimation && onProgress) {
-    const steps = 6;
-    const totalEst = result.totalFiles + result.totalFolders;
-    for (let i = 1; i <= steps; i++) {
-      const pct = Math.min(100, Math.round((i / steps) * 100));
-      onProgress({
-        phase: 'Reading NTFS $MFT',
-        recordsScanned: Math.round((totalEst * i) / steps),
-        totalRecordsEstimate: totalEst,
-        elapsedMs: Math.round((result.elapsedMs * i) / steps),
-        percent: pct,
-      });
-      await new Promise((r) => setTimeout(r, 75));
+  for (let i = 1; i <= steps; i++) {
+    if (signal?.aborted) {
+      throw new Error('Scan cancelled');
     }
+    const count = Math.ceil((allChildren.length * i) / steps);
+    const slice = allChildren.slice(0, count);
+    const partialSize = slice.reduce((acc, c) => acc + c.size, 0);
+    const partialFiles = slice.reduce((acc, c) => acc + c.files, 0);
+    const partialFolders = slice.reduce((acc, c) => acc + (c.isDir ? c.folders + 1 : 0), 0);
+
+    onProgress?.({
+      phase: 'Reading NTFS $MFT',
+      recordsScanned: Math.round((totalEst * i) / steps),
+      totalRecordsEstimate: totalEst,
+      elapsedMs: Math.round((full.elapsedMs * i) / steps),
+      percent: Math.round((i / steps) * 95),
+    });
+
+    if (onPartial && i < steps) {
+      onPartial({
+        ...full,
+        mode: 'demo',
+        elapsedMs: Math.round((full.elapsedMs * i) / steps),
+        totalFiles: partialFiles,
+        totalFolders: partialFolders,
+        root: {
+          ...full.root,
+          size: partialSize,
+          files: partialFiles,
+          folders: partialFolders,
+          children: slice,
+        },
+      });
+    }
+
+    await new Promise((r) => setTimeout(r, 110));
+  }
+
+  if (signal?.aborted) {
+    throw new Error('Scan cancelled');
   }
 
   return {
-    ...result,
+    ...full,
     mode: 'demo',
   };
+}
+
+export async function trashItems(paths: string[]): Promise<DeleteItemResult[]> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke<DeleteItemResult[]>('trash_items', { paths });
+  }
+  await new Promise((r) => setTimeout(r, 160));
+  return paths.map((path) => ({
+    path,
+    ok: true,
+    error: null,
+    trashUnavailable: false,
+    usedPermanent: false,
+  }));
+}
+
+export async function permanentlyDeleteItems(paths: string[]): Promise<DeleteItemResult[]> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke<DeleteItemResult[]>('permanently_delete_items', { paths });
+  }
+  await new Promise((r) => setTimeout(r, 120));
+  return paths.map((path) => ({
+    path,
+    ok: true,
+    error: null,
+    trashUnavailable: false,
+    usedPermanent: true,
+  }));
 }
 
 export async function revealInFileManager(path: string): Promise<boolean> {

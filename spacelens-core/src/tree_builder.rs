@@ -15,6 +15,42 @@ pub fn build_scan_result(
     start: Instant,
     warning: Option<String>,
 ) -> ScanResult {
+    build_scan_result_inner(drive, mode, root_record_id, entries, start, warning, usize::MAX, usize::MAX)
+}
+
+/// Lightweight capped tree snapshot used to stream partial results live during scanning.
+pub fn build_scan_result_capped(
+    drive: DriveInfo,
+    mode: ScanMode,
+    root_record_id: u64,
+    entries: Vec<RawEntry>,
+    start: Instant,
+    warning: Option<String>,
+    max_children_per_dir: usize,
+    max_depth: usize,
+) -> ScanResult {
+    build_scan_result_inner(
+        drive,
+        mode,
+        root_record_id,
+        entries,
+        start,
+        warning,
+        max_children_per_dir,
+        max_depth,
+    )
+}
+
+fn build_scan_result_inner(
+    drive: DriveInfo,
+    mode: ScanMode,
+    root_record_id: u64,
+    entries: Vec<RawEntry>,
+    start: Instant,
+    warning: Option<String>,
+    max_children_per_dir: usize,
+    max_depth: usize,
+) -> ScanResult {
     let mut children_map: HashMap<u64, Vec<usize>> = HashMap::new();
     let mut record_to_idx: HashMap<u64, usize> = HashMap::with_capacity(entries.len());
 
@@ -46,6 +82,8 @@ pub fn build_scan_result(
         next_id: &'a mut u32,
         total_files: u64,
         total_folders: u64,
+        max_children_per_dir: usize,
+        max_depth: usize,
     }
 
     fn build_node(
@@ -56,6 +94,7 @@ pub fn build_scan_result(
         allocated: u64,
         modified: u64,
         path: &str,
+        depth: usize,
         ctx: &mut BuildCtx<'_>,
     ) -> DiskNode {
         let id = *ctx.next_id;
@@ -122,7 +161,7 @@ pub fn build_scan_result(
 
         ctx.total_folders += 1;
         let child_indices = ctx.children_map.get(&record_id).cloned().unwrap_or_default();
-        let mut children = Vec::with_capacity(child_indices.len());
+        let mut children = Vec::with_capacity(child_indices.len().min(ctx.max_children_per_dir));
         let mut sum_size: u64 = 0;
         let mut sum_alloc: u64 = 0;
         let mut sum_files: u64 = 0;
@@ -149,6 +188,7 @@ pub fn build_scan_result(
                 entry.allocated,
                 entry.modified,
                 &child_path,
+                depth + 1,
                 ctx,
             );
             sum_size += child_node.size;
@@ -161,10 +201,15 @@ pub fn build_scan_result(
             };
             latest_mod = latest_mod.max(child_node.modified);
             *cat_weights.entry(child_node.category).or_insert(0) += child_node.size;
-            children.push(child_node);
+            if depth < ctx.max_depth {
+                children.push(child_node);
+            }
         }
 
         children.sort_unstable_by(|a, b| b.size.cmp(&a.size));
+        if children.len() > ctx.max_children_per_dir {
+            children.truncate(ctx.max_children_per_dir);
+        }
 
         let dominant_category = cat_weights
             .into_iter()
@@ -195,6 +240,8 @@ pub fn build_scan_result(
         next_id: &mut next_id,
         total_files: 0,
         total_folders: 0,
+        max_children_per_dir,
+        max_depth,
     };
 
     let root = build_node(
@@ -205,6 +252,7 @@ pub fn build_scan_result(
         0,
         0,
         &drive.path,
+        0,
         &mut ctx,
     );
 

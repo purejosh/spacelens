@@ -378,10 +378,10 @@ function buildDevE(): ScanResult {
   nextNodeId = 9000;
   const root = makeDir('E:\\', [
     makeDir('Workspace', [
-      makeDir('canopy', [
+      makeDir('spacelens', [
         makeDir('target', [
           makeFile('debug-deps.rlib', 6.4 * GB, 0, 1420),
-          makeFile('canopy-dev.pdb', 1.9 * GB, 0, 48),
+          makeFile('spacelens-dev.pdb', 1.9 * GB, 0, 48),
           makeFile('release-bundle.exe', 280 * MB, 1, 14),
         ], 68),
         makeDir('node_modules', [

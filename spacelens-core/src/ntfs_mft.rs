@@ -512,13 +512,20 @@ fn read_u64(buf: &[u8], offset: usize) -> u64 {
 
 /// Read an entire NTFS volume directly via `\\.\X:` and `$MFT` data runs (Windows + Admin).
 #[cfg(windows)]
-pub fn scan_volume_mft<F>(volume_letter: char, mut on_progress: F) -> Result<Vec<RawEntry>, String>
+pub fn scan_volume_mft<F, P>(
+    volume_letter: char,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut on_progress: F,
+    mut on_partial: P,
+) -> Result<Vec<RawEntry>, String>
 where
     F: FnMut(ScanProgress),
+    P: FnMut(&[MftRecordPart]),
 {
     use std::ffi::OsStr;
     use std::mem::{size_of, zeroed};
     use std::os::windows::ffi::OsStrExt;
+    use std::sync::atomic::Ordering;
     use std::time::Instant;
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -529,6 +536,7 @@ where
     use windows_sys::Win32::System::IO::DeviceIoControl;
 
     let start = Instant::now();
+    let mut last_partial = Instant::now();
     let device_path = format!(r"\\.\{}:", volume_letter.to_ascii_uppercase());
     let wide_path: Vec<u16> = OsStr::new(&device_path)
         .encode_wide()
@@ -551,7 +559,7 @@ where
     if handle == INVALID_HANDLE_VALUE {
         let code = unsafe { GetLastError() };
         return Err(format!(
-            "Could not open raw NTFS volume {device_path} (Win32 error {code}). Run Canopy as Administrator for instant MFT scanning."
+            "Could not open raw NTFS volume {device_path} (Win32 error {code}). Run SpaceLens as Administrator for instant MFT scanning."
         ));
     }
 
@@ -636,6 +644,9 @@ where
     let mut bytes_processed: u64 = 0;
 
     for run in runs {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Scan cancelled".into());
+        }
         if bytes_processed >= effective_mft_len {
             break;
         }
@@ -650,6 +661,9 @@ where
         let mut disk_offset = lcn * cluster_size;
 
         while remaining > 0 && bytes_processed < effective_mft_len {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Scan cancelled".into());
+            }
             let to_read = remaining
                 .min(chunk_size as u64)
                 .min(effective_mft_len - bytes_processed) as usize;
@@ -691,19 +705,22 @@ where
                 remaining = remaining.saturating_sub(processed as u64);
             }
 
-            if record_id % 32_768 == 0 {
-                let pct = if estimated_records > 0 {
-                    ((record_id as f32 / estimated_records as f32) * 100.0).min(96.0)
-                } else {
-                    0.0
-                };
-                on_progress(ScanProgress {
-                    phase: "Reading NTFS $MFT".into(),
-                    records_scanned: record_id,
-                    total_records_estimate: Some(estimated_records),
-                    elapsed_ms: start.elapsed().as_millis() as u64,
-                    percent: pct,
-                });
+            let pct = if estimated_records > 0 {
+                ((record_id as f32 / estimated_records as f32) * 100.0).min(96.0)
+            } else {
+                0.0
+            };
+            on_progress(ScanProgress {
+                phase: "Reading NTFS $MFT".into(),
+                records_scanned: record_id,
+                total_records_estimate: Some(estimated_records),
+                elapsed_ms: start.elapsed().as_millis() as u64,
+                percent: pct,
+            });
+
+            if last_partial.elapsed().as_millis() >= 480 && !parts.is_empty() {
+                on_partial(&parts);
+                last_partial = Instant::now();
             }
         }
     }
@@ -713,9 +730,15 @@ where
 
 /// Non-Windows stub returning an informative error so the caller uses the parallel fallback.
 #[cfg(not(windows))]
-pub fn scan_volume_mft<F>(_volume_letter: char, _on_progress: F) -> Result<Vec<RawEntry>, String>
+pub fn scan_volume_mft<F, P>(
+    _volume_letter: char,
+    _cancel: &std::sync::atomic::AtomicBool,
+    _on_progress: F,
+    _on_partial: P,
+) -> Result<Vec<RawEntry>, String>
 where
     F: FnMut(ScanProgress),
+    P: FnMut(&[MftRecordPart]),
 {
     Err("Direct NTFS $MFT scanning is only available on Windows volumes.".into())
 }
