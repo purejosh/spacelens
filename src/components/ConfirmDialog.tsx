@@ -169,26 +169,62 @@ export function AboutDialog({ theme, platform, onClose }: AboutDialogProps) {
       <div className="modal-card glass-panel" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header" style={{ alignItems: 'center' }}>
           <svg width="40" height="40" viewBox="0 0 26 26" fill="none" style={{ flexShrink: 0 }}>
-            <rect width="26" height="26" rx="8" fill={theme === 'dark' ? '#1c2432' : '#161b26'} />
-            <rect x="4" y="4" width="10.5" height="10.5" rx="3" fill="#5ca2ef" />
-            <rect x="16" y="4" width="6" height="6.5" rx="2.2" fill="#e5836b" />
-            <rect x="16" y="12" width="6" height="10" rx="2.2" fill="#48b8aa" />
-            <rect x="4" y="16" width="10.5" height="6" rx="2.2" fill="#e2a74c" />
+            <rect
+              width="26"
+              height="26"
+              rx={theme === 'cyberpunk' ? 4 : 8}
+              fill={theme === 'cyberpunk' ? '#07080b' : theme === 'dark' ? '#1c2432' : '#161b26'}
+              stroke={theme === 'cyberpunk' ? '#fcee0a' : undefined}
+              strokeWidth={theme === 'cyberpunk' ? 1.2 : undefined}
+            />
+            <rect x="4" y="4" width="10.5" height="10.5" rx="3" fill={theme === 'cyberpunk' ? '#00f0ff' : '#5ca2ef'} />
+            <rect x="16" y="4" width="6" height="6.5" rx="2.2" fill={theme === 'cyberpunk' ? '#ff2a5f' : '#e5836b'} />
+            <rect x="16" y="12" width="6" height="10" rx="2.2" fill={theme === 'cyberpunk' ? '#00f59b' : '#48b8aa'} />
+            <rect x="4" y="16" width="10.5" height="6" rx="2.2" fill={theme === 'cyberpunk' ? '#fcee0a' : '#e2a74c'} />
           </svg>
           <div className="modal-title-group" style={{ flex: 1 }}>
             <h2 id="about-title" className="modal-title">SpaceLens</h2>
-            <p className="modal-desc mono">Version 0.3.0 · app.spacelens.diskanalyzer</p>
+            <p className="modal-desc mono">Version 0.4.0 · app.spacelens.diskanalyzer</p>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close about dialog">
             <X size={15} />
           </button>
         </div>
+
         <p className="modal-desc" style={{ marginTop: 2, lineHeight: 1.5 }}>
-          A fast, calm, frosted-glass disk space analyzer powered by direct NTFS{' '}
-          <span className="mono">$MFT</span> scanning on Windows and a parallel directory walker
-          fallback. Uses native {deleteLabel} deletion, verified archive offloading, and
-          non-blocking streaming scans.
+          A fast, calm, frosted-glass disk space analyzer built with Tauri v2, Rust, and
+          React / TypeScript.
         </p>
+
+        <ul className="about-features">
+          <li>
+            <strong>Fast scanning:</strong> Direct NTFS <span className="mono">$MFT</span> reader
+            on Windows with parallel directory walker fallback, streaming progress, and clean
+            cancellation.
+          </li>
+          <li>
+            <strong>Safe cleanup:</strong> Native {deleteLabel} deletion with multi-select and
+            per-item error reporting.
+          </li>
+          <li>
+            <strong>Archive &amp; Restore:</strong> Verified transfer to additional drives or
+            network targets with tracked health checks and conflict prompts.
+          </li>
+          <li>
+            <strong>Live drive awareness:</strong> Detects connected drives with a quick-scan toast
+            and keeps a read-only snapshot if an active drive disconnects.
+          </li>
+          <li>
+            <strong>Look &amp; navigation:</strong> Light, Dark, and Cyberpunk themes (with startup
+            Windows accent sync), frameless window controls, and mouse Back/Forward navigation.
+          </li>
+        </ul>
+
+        <div className="about-meta">
+          <span>Copyright &copy; 2027 purejosh. All rights reserved.</span>
+          <span>SpaceLens Proprietary Source-Available License</span>
+        </div>
+
         <div className="modal-actions">
           <button className="modal-btn secondary" onClick={onClose} autoFocus>
             Done

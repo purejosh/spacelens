@@ -24,6 +24,7 @@ interface ContextMenuProps {
   menu: ContextMenuState;
   hasFilter: boolean;
   archiveTargets: ArchiveTarget[];
+  driveDisconnected?: boolean;
   onClose: () => void;
   onZoom: (node: DiskNode) => void;
   onCopyPath: (path: string) => void;
@@ -39,6 +40,7 @@ export function ContextMenu({
   menu,
   hasFilter,
   archiveTargets,
+  driveDisconnected = false,
   onClose,
   onZoom,
   onCopyPath,
@@ -107,6 +109,8 @@ export function ContextMenu({
       <button
         className="menu-item"
         role="menuitem"
+        disabled={driveDisconnected}
+        title={driveDisconnected ? 'Drive is disconnected' : undefined}
         onClick={() => {
           onReveal(menu.path);
           onClose();
@@ -124,6 +128,8 @@ export function ContextMenu({
           id="context-archive-setup-btn"
           className="menu-item"
           role="menuitem"
+          disabled={driveDisconnected}
+          title={driveDisconnected ? 'Drive is disconnected' : undefined}
           onClick={() => {
             onOpenArchiveSettings();
             onClose();
@@ -137,6 +143,8 @@ export function ContextMenu({
           id="context-archive-single-btn"
           className="menu-item"
           role="menuitem"
+          disabled={driveDisconnected}
+          title={driveDisconnected ? 'Drive is disconnected' : undefined}
           onClick={() => {
             onArchive(menu.node, menu.path, archiveTargets[0].id);
             onClose();
@@ -148,22 +156,26 @@ export function ContextMenu({
       ) : (
         <div
           className="menu-submenu-wrap"
-          onMouseEnter={() => setArchiveSubOpen(true)}
+          onMouseEnter={() => {
+            if (!driveDisconnected) setArchiveSubOpen(true);
+          }}
           onMouseLeave={() => setArchiveSubOpen(false)}
         >
           <button
             id="context-archive-multi-btn"
             className="menu-item"
             role="menuitem"
+            disabled={driveDisconnected}
+            title={driveDisconnected ? 'Drive is disconnected' : undefined}
             aria-haspopup="menu"
-            aria-expanded={archiveSubOpen}
+            aria-expanded={!driveDisconnected && archiveSubOpen}
             onClick={() => setArchiveSubOpen((o) => !o)}
           >
             <Archive size={14} />
             <span style={{ flex: 1 }}>Archive to</span>
             <ChevronRight size={13} opacity={0.65} />
           </button>
-          {archiveSubOpen && (
+          {!driveDisconnected && archiveSubOpen && (
             <div className="context-submenu" role="menu">
               {archiveTargets.map((t) => (
                 <button
@@ -220,6 +232,8 @@ export function ContextMenu({
         id="context-delete-btn"
         className="menu-item danger"
         role="menuitem"
+        disabled={driveDisconnected}
+        title={driveDisconnected ? 'Drive is disconnected' : undefined}
         onClick={() => {
           onDelete();
           onClose();

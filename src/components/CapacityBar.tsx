@@ -7,6 +7,7 @@ interface CapacityBarProps {
   zoomNode: DiskNode;
   isZoomed: boolean;
   isScanning: boolean;
+  driveDisconnected?: boolean;
   categories: Array<{ category: FileCategory; size: number; count: number; percent: number }>;
   elapsedMs: number;
   activeFilter: ActiveFilter;
@@ -21,6 +22,7 @@ export function CapacityBar({
   zoomNode,
   isZoomed,
   isScanning,
+  driveDisconnected = false,
   categories,
   elapsedMs,
   activeFilter,
@@ -121,8 +123,8 @@ export function CapacityBar({
             id="scan-drive-btn"
             className="scan-btn"
             onClick={onRescan}
-            disabled={!drive}
-            title="Rescan current drive"
+            disabled={!drive || driveDisconnected}
+            title={driveDisconnected ? 'Drive is disconnected' : 'Rescan current drive'}
           >
             <RefreshCw size={13} />
             Scan

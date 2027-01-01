@@ -35,6 +35,8 @@ pub struct DriveInfo {
     pub supports_mft: bool,
     pub is_removable: bool,
     pub drive_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_serial: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -30,7 +30,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-video)',
     light: { h: 12, s: 68, l: 64 },
     dark: { h: 12, s: 58, l: 51 },
-    cyberpunk: { h: 348, s: 96, l: 54 },
+    cyberpunk: { h: 346, s: 68, l: 44 },
   },
   image: {
     id: 'image',
@@ -38,7 +38,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-image)',
     light: { h: 36, s: 70, l: 61 },
     dark: { h: 36, s: 58, l: 50 },
-    cyberpunk: { h: 55, s: 96, l: 50 },
+    cyberpunk: { h: 52, s: 82, l: 46 },
   },
   code: {
     id: 'code',
@@ -46,7 +46,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-code)',
     light: { h: 211, s: 66, l: 61 },
     dark: { h: 211, s: 58, l: 50 },
-    cyberpunk: { h: 186, s: 96, l: 46 },
+    cyberpunk: { h: 212, s: 68, l: 46 },
   },
   app: {
     id: 'app',
@@ -54,7 +54,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-app)',
     light: { h: 226, s: 44, l: 60 },
     dark: { h: 226, s: 40, l: 49 },
-    cyberpunk: { h: 214, s: 94, l: 54 },
+    cyberpunk: { h: 248, s: 56, l: 46 },
   },
   audio: {
     id: 'audio',
@@ -62,7 +62,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-audio)',
     light: { h: 171, s: 50, l: 51 },
     dark: { h: 171, s: 46, l: 42 },
-    cyberpunk: { h: 158, s: 92, l: 44 },
+    cyberpunk: { h: 172, s: 64, l: 40 },
   },
   archive: {
     id: 'archive',
@@ -70,7 +70,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-archive)',
     light: { h: 332, s: 32, l: 59 },
     dark: { h: 332, s: 28, l: 47 },
-    cyberpunk: { h: 324, s: 94, l: 52 },
+    cyberpunk: { h: 344, s: 62, l: 40 },
   },
   document: {
     id: 'document',
@@ -78,7 +78,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-document)',
     light: { h: 145, s: 36, l: 54 },
     dark: { h: 145, s: 34, l: 44 },
-    cyberpunk: { h: 120, s: 86, l: 48 },
+    cyberpunk: { h: 154, s: 60, l: 38 },
   },
   system: {
     id: 'system',
@@ -86,7 +86,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-system)',
     light: { h: 216, s: 18, l: 60 },
     dark: { h: 216, s: 16, l: 43 },
-    cyberpunk: { h: 205, s: 26, l: 38 },
+    cyberpunk: { h: 188, s: 72, l: 38 },
   },
   other: {
     id: 'other',
@@ -94,7 +94,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-other)',
     light: { h: 215, s: 13, l: 66 },
     dark: { h: 215, s: 12, l: 46 },
-    cyberpunk: { h: 212, s: 18, l: 40 },
+    cyberpunk: { h: 38, s: 46, l: 42 },
   },
 };
 
@@ -174,13 +174,13 @@ export function getTilePalette(
   }
 
   if (theme === 'cyberpunk') {
-    // Sleek dark Night City tinted interior with high-voltage neon border rim
+    // Matte translucent tactical glass interior with crisp luminous cyan/crimson/gold rim
     return {
-      top: `hsla(${h.toFixed(1)}, ${s}%, ${Math.min(54, l * 0.56)}%, 0.94)`,
-      bottom: `hsla(${h.toFixed(1)}, ${Math.min(98, s + 4)}%, ${Math.max(11, l * 0.28)}%, 0.96)`,
-      border: `hsla(${h.toFixed(1)}, ${Math.min(100, s + 6)}%, ${Math.min(70, l + 16)}%, 0.72)`,
-      text: `hsl(${h.toFixed(1)}, ${Math.min(100, s)}%, ${Math.max(78, l + 32)}%)`,
-      subtext: 'rgba(232, 245, 250, 0.76)',
+      top: `hsla(${h.toFixed(1)}, ${Math.min(76, s)}%, ${Math.min(44, l * 0.88)}%, 0.88)`,
+      bottom: `hsla(${h.toFixed(1)}, ${Math.min(78, s + 4)}%, ${Math.max(15, l * 0.44)}%, 0.94)`,
+      border: `hsla(${h.toFixed(1)}, ${Math.min(96, s + 22)}%, ${Math.min(72, l + 22)}%, 0.85)`,
+      text: 'rgba(238, 248, 252, 0.95)',
+      subtext: 'rgba(202, 228, 238, 0.78)',
     };
   }
 

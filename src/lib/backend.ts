@@ -29,6 +29,12 @@ export async function fetchDrives(): Promise<DriveInfo[]> {
   return getDemoDrives();
 }
 
+export async function listenDrivesChanged(onChange: () => void): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  const { listen } = await import('@tauri-apps/api/event');
+  return listen('drives-changed', () => onChange());
+}
+
 export type AppPlatform = 'windows' | 'linux' | 'macos';
 
 export function detectFallbackPlatform(): AppPlatform {

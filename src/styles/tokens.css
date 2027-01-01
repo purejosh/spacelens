@@ -150,64 +150,64 @@
    CYBERPUNK — Night City HUD
    =========================== */
 [data-theme='cyberpunk'] {
-  --bg-canvas: #06080b;
+  --bg-canvas: #070b11;
   --bg-mesh:
-    radial-gradient(ellipse 62% 52% at 6% 4%, rgba(252, 238, 10, 0.11), transparent 58%),
-    radial-gradient(ellipse 56% 50% at 94% 8%, rgba(0, 240, 255, 0.16), transparent 60%),
-    radial-gradient(ellipse 64% 56% at 82% 94%, rgba(255, 0, 60, 0.16), transparent 62%),
-    radial-gradient(ellipse 48% 44% at 14% 92%, rgba(0, 245, 155, 0.09), transparent 60%);
+    radial-gradient(ellipse 68% 54% at 12% 6%, rgba(32, 224, 239, 0.085), transparent 60%),
+    radial-gradient(ellipse 58% 48% at 92% 10%, rgba(28, 180, 210, 0.075), transparent 62%),
+    radial-gradient(ellipse 54% 46% at 86% 92%, rgba(255, 60, 104, 0.055), transparent 62%),
+    radial-gradient(ellipse 46% 42% at 6% 94%, rgba(255, 230, 0, 0.045), transparent 58%);
 
-  --glass-bg: rgba(11, 14, 21, 0.84);
-  --glass-bg-strong: rgba(14, 18, 28, 0.94);
-  --glass-bg-subtle: rgba(0, 240, 255, 0.045);
-  --glass-bg-hover: rgba(252, 238, 10, 0.09);
-  --glass-bg-active: rgba(0, 240, 255, 0.16);
-  --glass-border: rgba(0, 240, 255, 0.2);
-  --glass-border-strong: rgba(252, 238, 10, 0.42);
-  --glass-specular: rgba(0, 240, 255, 0.24);
+  --glass-bg: rgba(11, 16, 25, 0.88);
+  --glass-bg-strong: rgba(12, 19, 30, 0.95);
+  --glass-bg-subtle: rgba(32, 224, 239, 0.045);
+  --glass-bg-hover: rgba(32, 224, 239, 0.11);
+  --glass-bg-active: rgba(32, 224, 239, 0.18);
+  --glass-border: rgba(45, 212, 228, 0.24);
+  --glass-border-strong: rgba(56, 228, 244, 0.54);
+  --glass-specular: rgba(56, 228, 244, 0.18);
 
-  --treemap-well: rgba(4, 6, 9, 0.78);
-  --treemap-group-bg: rgba(0, 240, 255, 0.04);
-  --treemap-group-border: rgba(0, 240, 255, 0.22);
-  --treemap-group-header: rgba(252, 238, 10, 0.9);
+  --treemap-well: rgba(6, 10, 16, 0.86);
+  --treemap-group-bg: rgba(14, 24, 38, 0.62);
+  --treemap-group-border: rgba(45, 212, 228, 0.28);
+  --treemap-group-header: rgba(218, 242, 248, 0.92);
 
-  --text-primary: #f6f8fa;
-  --text-secondary: #9fd9e3;
-  --text-tertiary: #6ca6b4;
-  --text-inverse: #07080b;
+  --text-primary: #eef6f9;
+  --text-secondary: #9bb8c7;
+  --text-tertiary: #658496;
+  --text-inverse: #090d14;
 
-  --accent: #fcee0a;
-  --accent-soft: rgba(252, 238, 10, 0.14);
-  --accent-border: rgba(252, 238, 10, 0.52);
-  --accent-text: #fcee0a;
+  --accent: #ffe600;
+  --accent-soft: rgba(32, 224, 239, 0.14);
+  --accent-border: rgba(45, 212, 228, 0.62);
+  --accent-text: #3be8f5;
 
-  --badge-mft-bg: rgba(0, 240, 255, 0.12);
-  --badge-mft-text: #00f0ff;
-  --badge-mft-border: rgba(0, 240, 255, 0.4);
+  --badge-mft-bg: rgba(20, 212, 168, 0.14);
+  --badge-mft-text: #44f5cf;
+  --badge-mft-border: rgba(52, 235, 195, 0.44);
 
-  --danger: #ff2a5f;
-  --danger-soft: rgba(255, 42, 95, 0.16);
+  --danger: #ff456e;
+  --danger-soft: rgba(255, 69, 110, 0.16);
 
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(0, 240, 255, 0.16);
+  --shadow-sm: 0 1px 4px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(56, 228, 244, 0.12);
   --shadow-md:
-    0 12px 30px -10px rgba(0, 0, 0, 0.8),
-    0 0 0 1px rgba(0, 240, 255, 0.06),
-    inset 0 1px 0 rgba(0, 240, 255, 0.18);
+    0 10px 26px -10px rgba(0, 0, 0, 0.78),
+    0 0 0 1px rgba(45, 212, 228, 0.08),
+    inset 0 1px 0 rgba(56, 228, 244, 0.14);
   --shadow-lg:
-    0 24px 56px -14px rgba(0, 0, 0, 0.9),
-    0 0 24px -8px rgba(0, 240, 255, 0.22),
-    inset 0 1px 0 rgba(252, 238, 10, 0.24);
+    0 20px 50px -14px rgba(0, 0, 0, 0.88),
+    0 0 22px -10px rgba(32, 224, 239, 0.25),
+    inset 0 1px 0 rgba(56, 228, 244, 0.2);
 
-  --cat-video: #ff3864;
-  --cat-image: #fcee0a;
-  --cat-code: #00f0ff;
-  --cat-app: #2d8cff;
-  --cat-audio: #00f59b;
-  --cat-archive: #ff2ea6;
-  --cat-document: #7dff78;
-  --cat-system: #5a7490;
-  --cat-other: #6d7c8f;
+  --cat-system: #2ce0f0;
+  --cat-other: #d4a259;
+  --cat-app: #8b74ff;
+  --cat-archive: #e64c6b;
+  --cat-document: #42e698;
+  --cat-code: #5ca2ff;
+  --cat-image: #ffe033;
+  --cat-audio: #48e5d0;
+  --cat-video: #ff476e;
 
-  --free-space: rgba(0, 240, 255, 0.08);
+  --free-space: rgba(45, 212, 228, 0.08);
 }
 

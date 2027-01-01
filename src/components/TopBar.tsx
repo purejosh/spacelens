@@ -9,7 +9,9 @@ import {
   HardDrive,
   LayoutGrid,
   Search,
+  Server,
   Settings,
+  Usb,
   X,
   Zap,
 } from 'lucide-react';
@@ -19,11 +21,19 @@ import { isTauriRuntime } from '../lib/backend';
 
 export type AppView = 'explorer' | 'archived';
 
+function DriveKindIcon({ drive, size = 14 }: { drive: DriveInfo | null; size?: number }) {
+  if (drive?.isRemovable) return <Usb size={size} strokeWidth={1.9} />;
+  if (drive?.driveKind === 'Network') return <Server size={size} strokeWidth={1.8} />;
+  return <HardDrive size={size} strokeWidth={1.9} />;
+}
+
 interface TopBarProps {
   activeView: AppView;
   archivedCount: number;
   drives: DriveInfo[];
   activeDrive: DriveInfo | null;
+  activeDriveDisconnected?: boolean;
+  drivePickerSignal?: number;
   scanMode: ScanMode;
   breadcrumbs: DiskNode[];
   canGoBack: boolean;
@@ -35,6 +45,7 @@ interface TopBarProps {
   onViewChange: (view: AppView) => void;
   onOpenSettings: () => void;
   onSelectDrive: (drive: DriveInfo) => void;
+  onRefreshDrives?: () => void;
   onOpenAbout: () => void;
   onGoBack: () => void;
   onGoForward: () => void;
@@ -48,6 +59,8 @@ export function TopBar({
   archivedCount,
   drives,
   activeDrive,
+  activeDriveDisconnected = false,
+  drivePickerSignal = 0,
   scanMode,
   breadcrumbs,
   canGoBack,
@@ -59,6 +72,7 @@ export function TopBar({
   onViewChange,
   onOpenSettings,
   onSelectDrive,
+  onRefreshDrives,
   onOpenAbout,
   onGoBack,
   onGoForward,
@@ -69,6 +83,15 @@ export function TopBar({
   const [driveMenuOpen, setDriveMenuOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
+  const lastSignalRef = useRef(drivePickerSignal);
+
+  useEffect(() => {
+    if (drivePickerSignal !== lastSignalRef.current) {
+      lastSignalRef.current = drivePickerSignal;
+      onRefreshDrives?.();
+      setDriveMenuOpen(true);
+    }
+  }, [drivePickerSignal, onRefreshDrives]);
 
   useEffect(() => {
     if (!driveMenuOpen) return;
@@ -137,11 +160,18 @@ export function TopBar({
         >
           <div className="brand-mark" aria-hidden="true">
             <svg width="24" height="24" viewBox="0 0 26 26" fill="none">
-              <rect width="26" height="26" rx="8" fill={theme === 'dark' ? '#1c2432' : '#161b26'} />
-              <rect x="4" y="4" width="10.5" height="10.5" rx="3" fill="#5ca2ef" />
-              <rect x="16" y="4" width="6" height="6.5" rx="2.2" fill="#e5836b" />
-              <rect x="16" y="12" width="6" height="10" rx="2.2" fill="#48b8aa" />
-              <rect x="4" y="16" width="10.5" height="6" rx="2.2" fill="#e2a74c" />
+              <rect
+                width="26"
+                height="26"
+                rx={theme === 'cyberpunk' ? 5 : 8}
+                fill={theme === 'cyberpunk' ? '#090e16' : theme === 'dark' ? '#1c2432' : '#161b26'}
+                stroke={theme === 'cyberpunk' ? '#2ce0f0' : undefined}
+                strokeWidth={theme === 'cyberpunk' ? 1.15 : undefined}
+              />
+              <rect x="4" y="4" width="10.5" height="10.5" rx="3" fill={theme === 'cyberpunk' ? '#2ce0f0' : '#5ca2ef'} />
+              <rect x="16" y="4" width="6" height="6.5" rx="2.2" fill={theme === 'cyberpunk' ? '#ff456e' : '#e5836b'} />
+              <rect x="16" y="12" width="6" height="10" rx="2.2" fill={theme === 'cyberpunk' ? '#42e698' : '#48b8aa'} />
+              <rect x="4" y="16" width="10.5" height="6" rx="2.2" fill={theme === 'cyberpunk' ? '#ffe600' : '#e2a74c'} />
             </svg>
           </div>
           <h1 className="brand-name">SpaceLens</h1>
@@ -179,15 +209,29 @@ export function TopBar({
           <button
             id="drive-selector-btn"
             className="drive-trigger"
-            onClick={() => setDriveMenuOpen((o) => !o)}
+            onClick={() => {
+              const next = !driveMenuOpen;
+              setDriveMenuOpen(next);
+              if (next) onRefreshDrives?.();
+            }}
             aria-expanded={driveMenuOpen}
             aria-haspopup="listbox"
+            title={
+              activeDriveDisconnected
+                ? `${activeDrive?.label ?? 'Drive'} is disconnected`
+                : 'Select drive'
+            }
           >
-            <HardDrive size={14} strokeWidth={1.9} />
+            {activeDriveDisconnected && <span className="status-dot offline" aria-hidden="true" />}
+            <DriveKindIcon drive={activeDrive} size={14} />
             <span className="drive-label">
-              {activeDrive ? `${activeDrive.label} (${activeDrive.id}:)` : 'Select drive'}
+              {activeDrive
+                ? activeDrive.id.length === 1
+                  ? `${activeDrive.label} (${activeDrive.id}:)`
+                  : activeDrive.label
+                : 'Select drive'}
             </span>
-            {(activeDrive?.supportsMft || scanMode === 'mft') && (
+            {!activeDriveDisconnected && (activeDrive?.supportsMft || scanMode === 'mft') && (
               <span className="mft-pill" title="Direct NTFS Master File Table scanning">
                 <Zap size={9} fill="currentColor" strokeWidth={0} />
                 MFT
@@ -203,7 +247,7 @@ export function TopBar({
                   drive.totalBytes > 0
                     ? Math.min(100, Math.round((drive.usedBytes / drive.totalBytes) * 100))
                     : 0;
-                const isActive = activeDrive?.id === drive.id;
+                const isActive = activeDrive?.id === drive.id && !activeDriveDisconnected;
                 return (
                   <button
                     key={drive.id}
@@ -218,7 +262,7 @@ export function TopBar({
                   >
                     <div className="drive-option-top">
                       <span className="drive-option-title">
-                        <HardDrive size={14} strokeWidth={1.8} />
+                        <DriveKindIcon drive={drive} size={14} />
                         {drive.label} ({drive.path})
                       </span>
                       {drive.supportsMft && (

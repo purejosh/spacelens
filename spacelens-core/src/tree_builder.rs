@@ -303,6 +303,7 @@ mod tests {
             supports_mft: true,
             is_removable: false,
             drive_kind: "NVMe SSD".into(),
+            volume_serial: None,
         };
         let entries = vec![
             RawEntry {

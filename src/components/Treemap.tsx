@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
 import type {
   ActiveFilter,
   DiskNode,
-  ScanProgress,
   ThemeMode,
   TreemapRect,
 } from '../types/disk';
@@ -28,13 +26,11 @@ interface TreemapProps {
   activeFilter: ActiveFilter;
   searchText: string;
   isScanning: boolean;
-  scanProgress: ScanProgress | null;
   zoomTrigger: number;
   onSelect: (id: number, additive?: boolean) => void;
   onHover: (id: number | null) => void;
   onZoom: (node: DiskNode) => void;
   onContextMenu: (x: number, y: number, node: DiskNode) => void;
-  onCancelScan: () => void;
 }
 
 function drawRoundedRect(
@@ -74,13 +70,11 @@ export function Treemap({
   activeFilter,
   searchText,
   isScanning,
-  scanProgress,
   zoomTrigger,
   onSelect,
   onHover,
   onZoom,
   onContextMenu,
-  onCancelScan,
 }: TreemapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -150,29 +144,29 @@ export function Treemap({
     const isLight = theme === 'light';
     const isCyber = theme === 'cyberpunk';
     const groupBg = isCyber
-      ? 'rgba(0, 240, 255, 0.035)'
+      ? 'rgba(13, 24, 38, 0.62)'
       : isLight
         ? 'rgba(255, 255, 255, 0.58)'
         : 'rgba(255, 255, 255, 0.042)';
     const groupBorder = isCyber
-      ? 'rgba(0, 240, 255, 0.24)'
+      ? 'rgba(45, 212, 228, 0.28)'
       : isLight
         ? 'rgba(15, 23, 42, 0.085)'
         : 'rgba(255, 255, 255, 0.09)';
     const groupHeaderColor = isCyber
-      ? 'rgba(252, 238, 10, 0.92)'
+      ? 'rgba(218, 242, 248, 0.92)'
       : isLight
         ? 'rgba(15, 23, 42, 0.72)'
         : 'rgba(226, 232, 240, 0.78)';
     const groupSubColor = isCyber
-      ? 'rgba(0, 240, 255, 0.72)'
+      ? 'rgba(138, 182, 200, 0.78)'
       : isLight
         ? 'rgba(15, 23, 42, 0.44)'
         : 'rgba(148, 163, 184, 0.62)';
     const computedAccent = getComputedStyle(document.documentElement)
       .getPropertyValue('--accent')
       .trim();
-    const accentColor = computedAccent || (isCyber ? '#fcee0a' : isLight ? '#2563eb' : '#60a5fa');
+    const accentColor = computedAccent || (isCyber ? '#ffe600' : isLight ? '#2563eb' : '#60a5fa');
 
     // Draw group containers first (by depth), then leaf tiles
     for (const r of rects) {
@@ -181,7 +175,7 @@ export function Treemap({
       const isSelected = selectedIds.has(r.node.id);
 
       if (r.isGroup) {
-        const radius = isCyber ? 2.5 : r.depth === 0 ? 10 : 7;
+        const radius = isCyber ? (r.depth === 0 ? 7 : 5) : r.depth === 0 ? 10 : 7;
         ctx.save();
         ctx.globalAlpha = matched ? 1 : 0.3;
 
@@ -217,10 +211,10 @@ export function Treemap({
         continue;
       }
 
-      // Leaf tile — soft frosted cushion aesthetic (angular HUD tiles in Cyberpunk mode)
+      // Leaf tile — soft frosted cushion aesthetic (tactical glass HUD tiles in Cyberpunk mode)
       const pal = getTilePalette(r.node.category, theme, r.node.id);
       const radius = isCyber
-        ? Math.min(2.5, Math.min(r.w, r.h) * 0.1)
+        ? Math.min(5, Math.max(2, Math.min(r.w, r.h) * 0.14))
         : Math.min(8, Math.max(2.5, Math.min(r.w, r.h) * 0.16));
 
       ctx.save();
@@ -438,17 +432,6 @@ export function Treemap({
           <div className="skeleton-tile" />
           <div className="skeleton-tile" />
           <div className="skeleton-tile" />
-        </div>
-      )}
-
-      {isScanning && (
-        <div className="treemap-streaming-badge" role="status" aria-live="polite">
-          <Loader2 size={13} className="spin" />
-          <span>{scanProgress?.phase ?? 'Scanning…'}</span>
-          <span className="mono">{formatCount(scanProgress?.recordsScanned ?? 0)}</span>
-          <button className="scan-cancel-inline" onClick={onCancelScan}>
-            Cancel
-          </button>
         </div>
       )}
 

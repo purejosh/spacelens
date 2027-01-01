@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Info, LayoutGrid, Loader2, Zap } from 'lucide-react';
+import { Check, HardDrive, Info, LayoutGrid, Loader2, Unplug, Usb, X, Zap } from 'lucide-react';
 import type {
   ActiveFilter,
   ArchiveProgress,
@@ -28,6 +28,7 @@ import {
   isTauriRuntime,
   listArchiveTargets,
   listArchivedItems,
+  listenDrivesChanged,
   permanentlyDeleteItems,
   refreshArchiveHealth,
   removeArchiveTarget,
@@ -94,6 +95,21 @@ interface PendingRestoreConflict {
   isDir: boolean;
 }
 
+interface DisconnectedDriveState {
+  drive: DriveInfo;
+  midScan: boolean;
+}
+
+function driveIdentityKey(d: DriveInfo): string {
+  return `${d.id}|${d.volumeSerial ?? d.label}`;
+}
+
+function isSameMountedDrive(a: DriveInfo, b: DriveInfo): boolean {
+  if (a.id !== b.id) return false;
+  if (a.volumeSerial && b.volumeSerial) return a.volumeSerial === b.volumeSerial;
+  return true;
+}
+
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [platform, setPlatform] = useState<AppPlatform>(detectFallbackPlatform);
@@ -104,6 +120,10 @@ export function App() {
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [disconnectedDrive, setDisconnectedDrive] = useState<DisconnectedDriveState | null>(null);
+  const [driveToast, setDriveToast] = useState<DriveInfo | null>(null);
+  const [driveToastPaused, setDriveToastPaused] = useState(false);
+  const [drivePickerSignal, setDrivePickerSignal] = useState(0);
 
   const [zoomId, setZoomId] = useState<number | null>(null);
   const [backStack, setBackStack] = useState<number[]>([]);
@@ -138,19 +158,45 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const primaryColRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const driveToastTimerRef = useRef<number | null>(null);
   const scanAbortRef = useRef<AbortController | null>(null);
   const preScanResultRef = useRef<ScanResult | null>(null);
   const scanResultRef = useRef<ScanResult | null>(null);
+  const knownDrivesRef = useRef<Set<string> | null>(null);
+  const drivesRefreshInFlightRef = useRef(false);
+  const drivesRefreshQueuedRef = useRef(false);
+  const activeViewRef = useRef<AppView>('explorer');
+  const disconnectedDriveRef = useRef<DisconnectedDriveState | null>(null);
 
   useEffect(() => {
     scanResultRef.current = scanResult;
   }, [scanResult]);
+
+  useEffect(() => {
+    activeViewRef.current = activeView;
+  }, [activeView]);
+
+  useEffect(() => {
+    disconnectedDriveRef.current = disconnectedDrive;
+  }, [disconnectedDrive]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
+
+  // Auto-dismiss the bottom-right "New drive detected" toast after 3 seconds (paused while hovering).
+  useEffect(() => {
+    if (!driveToast || driveToastPaused) return;
+    driveToastTimerRef.current = window.setTimeout(() => setDriveToast(null), 3000);
+    return () => {
+      if (driveToastTimerRef.current) {
+        window.clearTimeout(driveToastTimerRef.current);
+        driveToastTimerRef.current = null;
+      }
+    };
+  }, [driveToast, driveToastPaused]);
 
   // Apply theme to document root & persist (SpaceLens key, no alias).
   useEffect(() => {
@@ -238,6 +284,7 @@ export function App() {
       scanAbortRef.current = controller;
       preScanResultRef.current = scanResultRef.current;
 
+      setDisconnectedDrive(null);
       setIsScanning(true);
       setScanProgress({
         phase: 'Scanning…',
@@ -289,26 +336,99 @@ export function App() {
     [showToast],
   );
 
+  const refreshDrives = useCallback(async () => {
+    if (drivesRefreshInFlightRef.current) {
+      drivesRefreshQueuedRef.current = true;
+      return;
+    }
+    drivesRefreshInFlightRef.current = true;
+    try {
+      do {
+        drivesRefreshQueuedRef.current = false;
+        const nextDrives = await fetchDrives();
+        const nextKeys = new Set(nextDrives.map(driveIdentityKey));
+        const prevKeys = knownDrivesRef.current;
+
+        setDrives(nextDrives);
+        knownDrivesRef.current = nextKeys;
+
+        if (prevKeys) {
+          const added = nextDrives.filter((d) => !prevKeys.has(driveIdentityKey(d)));
+          let removedAny = false;
+          for (const k of prevKeys) {
+            if (!nextKeys.has(k)) {
+              removedAny = true;
+              break;
+            }
+          }
+
+          if (added.length > 0) {
+            const newest = added[added.length - 1];
+            setDriveToastPaused(false);
+            setDriveToast(newest);
+          }
+
+          // If on the Archived tab, re-check target health when drives arrive or leave.
+          if ((added.length > 0 || removedAny) && activeViewRef.current === 'archived') {
+            void handleRefreshArchiveHealth();
+          }
+        }
+
+        const activeScan = scanResultRef.current;
+        if (activeScan && activeScan.mode !== 'demo') {
+          const stillConnected = nextDrives.some((d) => isSameMountedDrive(d, activeScan.drive));
+          if (!stillConnected && !disconnectedDriveRef.current) {
+            const wasScanning = Boolean(scanAbortRef.current);
+            if (scanAbortRef.current) {
+              scanAbortRef.current.abort();
+              scanAbortRef.current = null;
+              void cancelActiveScan();
+              setIsScanning(false);
+              setScanProgress(null);
+            }
+            setDisconnectedDrive({ drive: activeScan.drive, midScan: wasScanning });
+          } else if (stillConnected && disconnectedDriveRef.current) {
+            setDisconnectedDrive(null);
+          }
+        }
+      } while (drivesRefreshQueuedRef.current);
+    } catch {
+      // ignore transient enumeration failures
+    } finally {
+      drivesRefreshInFlightRef.current = false;
+      drivesRefreshQueuedRef.current = false;
+    }
+  }, [handleRefreshArchiveHealth]);
+
   // Launch freeze fix: allow UI init + first paint to complete BEFORE fetching drives, archive state, or scanning.
   useEffect(() => {
     let cancelled = false;
+    let unlistenDrives: (() => void) | undefined;
     const rafId = window.requestAnimationFrame(() => {
       window.setTimeout(() => {
         if (cancelled) return;
         void loadArchiveState();
         void fetchDrives().then((list) => {
           if (cancelled || list.length === 0) return;
+          knownDrivesRef.current = new Set(list.map(driveIdentityKey));
           setDrives(list);
           void executeScan(list[0]);
+        });
+        void listenDrivesChanged(() => {
+          if (!cancelled) void refreshDrives();
+        }).then((un) => {
+          if (cancelled) un();
+          else unlistenDrives = un;
         });
       }, 0);
     });
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(rafId);
+      unlistenDrives?.();
       scanAbortRef.current?.abort();
     };
-  }, [executeScan, loadArchiveState]);
+  }, [executeScan, loadArchiveState, refreshDrives]);
 
   const treeIndex = useMemo(
     () => (scanResult ? buildTreeIndex(scanResult.root) : null),
@@ -436,6 +556,10 @@ export function App() {
   // Archive workflow
   const handleArchiveNode = useCallback(
     async (node: DiskNode, path: string, targetId: string) => {
+      if (disconnectedDrive) {
+        showToast('Drive is disconnected — archiving unavailable');
+        return;
+      }
       if (scanResult && node.id === scanResult.root.id) {
         showToast('Cannot archive a drive root directory');
         return;
@@ -467,7 +591,7 @@ export function App() {
         setArchiveProgress(null);
       }
     },
-    [scanResult, pruneTreeAfterRemoval, loadArchiveState, showToast],
+    [disconnectedDrive, scanResult, pruneTreeAfterRemoval, loadArchiveState, showToast],
   );
 
   const runRestore = useCallback(
@@ -520,6 +644,10 @@ export function App() {
     if (activeView !== 'explorer' || !scanResult || !treeIndex || selectedIds.size === 0 || isScanning) {
       return;
     }
+    if (disconnectedDrive) {
+      showToast('Drive is disconnected — delete unavailable');
+      return;
+    }
     const rootId = scanResult.root.id;
     const targetIds: number[] = [];
     for (const id of selectedIds) {
@@ -547,7 +675,7 @@ export function App() {
       0,
     );
     setPendingDelete({ ids: targetIds, paths, totalBytes, permanent: false });
-  }, [activeView, scanResult, treeIndex, selectedIds, isScanning, showToast]);
+  }, [activeView, disconnectedDrive, scanResult, treeIndex, selectedIds, isScanning, showToast]);
 
   const executePendingDelete = useCallback(async () => {
     if (!pendingDelete || !scanResult || !treeIndex) return;
@@ -840,6 +968,8 @@ export function App() {
         archivedCount={archivedItems.length}
         drives={drives}
         activeDrive={scanResult?.drive ?? drives[0] ?? null}
+        activeDriveDisconnected={Boolean(disconnectedDrive)}
+        drivePickerSignal={drivePickerSignal}
         scanMode={scanResult?.mode ?? 'demo'}
         breadcrumbs={breadcrumbs}
         canGoBack={backStack.length > 0}
@@ -854,6 +984,7 @@ export function App() {
           setActiveView('explorer');
           void executeScan(drive);
         }}
+        onRefreshDrives={() => void refreshDrives()}
         onOpenAbout={() => setAboutOpen(true)}
         onGoBack={handleGoBack}
         onGoForward={handleGoForward}
@@ -868,6 +999,7 @@ export function App() {
           zoomNode={zoomNode}
           isZoomed={isZoomed}
           isScanning={isScanning}
+          driveDisconnected={Boolean(disconnectedDrive)}
           categories={subtreeStats.categories}
           elapsedMs={scanResult.elapsedMs}
           activeFilter={activeFilter}
@@ -879,6 +1011,36 @@ export function App() {
           onRescan={() => scanResult && void executeScan(scanResult.drive)}
           onCancelScan={handleCancelScan}
         />
+      )}
+
+      {activeView === 'explorer' && disconnectedDrive && (
+        <div className="disconnect-banner glass-panel" role="status" aria-live="polite">
+          <div className="disconnect-banner-main">
+            <Unplug size={14} className="disconnect-banner-icon" />
+            <span>
+              {disconnectedDrive.midScan ? (
+                <>
+                  Scan stopped — <strong>{disconnectedDrive.drive.label}</strong> (
+                  <span className="mono">{disconnectedDrive.drive.path}</span>) was disconnected.
+                  Showing partial read-only snapshot.
+                </>
+              ) : (
+                <>
+                  <strong>{disconnectedDrive.drive.label}</strong> (
+                  <span className="mono">{disconnectedDrive.drive.path}</span>) was disconnected —
+                  showing last scan snapshot (read-only).
+                </>
+              )}
+            </span>
+          </div>
+          <button
+            id="disconnect-switch-drive-btn"
+            className="disconnect-switch-btn"
+            onClick={() => setDrivePickerSignal((s) => s + 1)}
+          >
+            Switch drive
+          </button>
+        </div>
       )}
 
       <main className="workspace">
@@ -931,13 +1093,11 @@ export function App() {
                       activeFilter={activeFilter}
                       searchText={searchText}
                       isScanning={isScanning}
-                      scanProgress={scanProgress}
                       zoomTrigger={zoomTrigger}
                       onSelect={handleSelectNode}
                       onHover={setHoveredId}
                       onZoom={(node) => navigateToFolder(node.id)}
                       onContextMenu={openContextMenu}
-                      onCancelScan={handleCancelScan}
                     />
                   ) : (
                     <div className="treemap-stage">
@@ -1002,6 +1162,7 @@ export function App() {
               }}
               onSelectFile={handleSelectFileResult}
               onHoverFile={setHoveredId}
+              onApplySearch={handleSearchChange}
             />
           </>
         )}
@@ -1022,7 +1183,7 @@ export function App() {
           ) : isScanning ? (
             <span className="scan-pill" role="status" aria-live="polite">
               <Loader2 size={11} className="spin" />
-              <span>Scanning…</span>
+              <span>{scanProgress?.phase ?? 'Scanning…'}</span>
               {scanProgress && scanProgress.recordsScanned > 0 && (
                 <span className="mono">{formatCount(scanProgress.recordsScanned)}</span>
               )}
@@ -1062,6 +1223,18 @@ export function App() {
             ))}
         </div>
 
+        {theme === 'cyberpunk' && (
+          <div className="cyber-status-center" aria-hidden="true">
+            <span className="cyber-hatch" />
+            <span className="cyber-brand-jp">
+              <span className="cyber-slash">//</span>
+              スペースレンズ
+              <span className="cyber-slash">//</span>
+            </span>
+            <span className="cyber-hatch" />
+          </div>
+        )}
+
         <div className="status-right">
           <span className="shortcut-pill hide-md">
             <span className="kbd-hint">Del</span> {platform === 'windows' ? 'recycle' : 'trash'}
@@ -1080,6 +1253,7 @@ export function App() {
           menu={contextMenu}
           hasFilter={Boolean(activeFilter.category || activeFilter.ext)}
           archiveTargets={archiveTargets}
+          driveDisconnected={Boolean(disconnectedDrive)}
           onClose={() => setContextMenu(null)}
           onZoom={(node) => navigateToFolder(node.id)}
           onCopyPath={(p) => void handleCopyPath(p)}
@@ -1162,6 +1336,47 @@ export function App() {
         <div className="toast" role="status" aria-live="polite">
           <Check size={13} style={{ color: 'var(--badge-mft-text)' }} />
           <span>{toast}</span>
+        </div>
+      )}
+
+      {driveToast && (
+        <div
+          className="drive-toast glass-panel"
+          role="status"
+          aria-live="polite"
+          onMouseEnter={() => setDriveToastPaused(true)}
+          onMouseLeave={() => setDriveToastPaused(false)}
+        >
+          <div className="drive-toast-icon">
+            {driveToast.isRemovable ? <Usb size={15} /> : <HardDrive size={15} />}
+          </div>
+          <div className="drive-toast-body">
+            <div className="drive-toast-title">New drive detected</div>
+            <div className="drive-toast-meta">
+              {driveToast.label} ({driveToast.id.length === 1 ? `${driveToast.id}:` : driveToast.path})
+              {driveToast.totalBytes > 0 ? ` · ${formatBytes(driveToast.totalBytes)}` : ''}
+              {driveToast.fsType && driveToast.fsType !== 'POSIX' ? ` · ${driveToast.fsType}` : ''}
+            </div>
+          </div>
+          <button
+            id="drive-toast-scan-btn"
+            className="drive-toast-scan-btn"
+            onClick={() => {
+              const target = driveToast;
+              setDriveToast(null);
+              setActiveView('explorer');
+              void executeScan(target);
+            }}
+          >
+            Scan
+          </button>
+          <button
+            className="drive-toast-close"
+            onClick={() => setDriveToast(null)}
+            aria-label="Dismiss new drive notification"
+          >
+            <X size={13} />
+          </button>
         </div>
       )}
     </div>

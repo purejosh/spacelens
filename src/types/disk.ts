@@ -30,6 +30,7 @@ export interface DriveInfo {
   supportsMft: boolean;
   isRemovable: boolean;
   driveKind: string;
+  volumeSerial?: string;
 }
 
 export interface DiskNode {

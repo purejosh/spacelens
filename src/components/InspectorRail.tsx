@@ -25,6 +25,7 @@ interface InspectorRailProps {
   onClearFilter: () => void;
   onSelectFile: (file: FlatFileEntry) => void;
   onHoverFile: (id: number | null) => void;
+  onApplySearch?: (query: string) => void;
 }
 
 export function InspectorRail({
@@ -41,6 +42,7 @@ export function InspectorRail({
   onClearFilter,
   onSelectFile,
   onHoverFile,
+  onApplySearch,
 }: InspectorRailProps) {
   const maxCatSize = Math.max(1, categories[0]?.size ?? 1);
   const maxExtSize = Math.max(1, extensions[0]?.size ?? 1);
@@ -205,6 +207,53 @@ export function InspectorRail({
                   Clear filters
                 </button>
               )}
+
+              <div className="search-help" role="note" aria-label="Search syntax guide">
+                <div className="search-help-title">Search tips</div>
+                <div className="search-help-row">
+                  <button
+                    type="button"
+                    className="search-chip mono"
+                    onClick={() => onApplySearch?.('*.iso')}
+                  >
+                    *.iso
+                  </button>
+                  <span>Wildcards (<code>*</code> or <code>?</code>)</span>
+                </div>
+                <div className="search-help-row">
+                  <button
+                    type="button"
+                    className="search-chip mono"
+                    onClick={() => onApplySearch?.('ext:vhdx')}
+                  >
+                    ext:vhdx
+                  </button>
+                  <span>Filter by file extension</span>
+                </div>
+                <div className="search-help-row">
+                  <button
+                    type="button"
+                    className="search-chip mono"
+                    onClick={() => onApplySearch?.('>1gb')}
+                  >
+                    &gt;1gb
+                  </button>
+                  <span>Size: <code>&gt;</code> <code>&gt;=</code> <code>&lt;</code> <code>&lt;=</code> (b, kb, mb, gb, tb)</span>
+                </div>
+                <div className="search-help-row">
+                  <button
+                    type="button"
+                    className="search-chip mono"
+                    onClick={() => onApplySearch?.('ext:mp4 >500mb')}
+                  >
+                    ext:mp4 &gt;500mb
+                  </button>
+                  <span>Combine terms with spaces</span>
+                </div>
+                <div className="search-help-note">
+                  Plain text matches part of any filename (case-insensitive). Default size unit is MB.
+                </div>
+              </div>
             </div>
           ) : (
             filteredFiles.map((file) => {

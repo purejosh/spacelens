@@ -277,6 +277,26 @@ pub fn run() {
         .manage(ArchiveState {
             db_path: archive::default_db_path(),
         })
+        .setup(|app| {
+            let handle = app.handle().clone();
+            std::thread::Builder::new()
+                .name("spacelens-drive-watcher".into())
+                .spawn(move || {
+                    let mut last_sig = spacelens_core::drives::drive_watch_signature();
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(1000));
+                        let sig = spacelens_core::drives::drive_watch_signature();
+                        if sig != last_sig {
+                            // Debounce bursty USB arrival/removal events so volume labels settle.
+                            std::thread::sleep(std::time::Duration::from_millis(350));
+                            last_sig = spacelens_core::drives::drive_watch_signature();
+                            let _ = handle.emit("drives-changed", ());
+                        }
+                    }
+                })
+                .ok();
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_platform,
             get_admin_status,
