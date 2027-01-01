@@ -149,6 +149,7 @@ export interface ArchiveProgress {
   totalBytes: number;
   filesCopied: number;
   totalFiles: number;
+  bytesPerSec?: number;
 }
 
 export type RestoreConflictMode =

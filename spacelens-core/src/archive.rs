@@ -82,6 +82,7 @@ pub struct ArchiveProgress {
     pub total_bytes: u64,
     pub files_copied: u64,
     pub total_files: u64,
+    pub bytes_per_sec: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -571,6 +572,58 @@ pub fn break_association(db_path: &Path, item_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Remove empty mirrored parent folders created inside `<target_root>/spacelens/`
+/// (or `<target_root>` for legacy items). Stops strictly at the namespace root so
+/// `spacelens/`, `README.txt`, and `.spacelens-target` are never removed.
+pub fn prune_empty_archive_parents(item_path: &Path, target_root: &str) {
+    let root = Path::new(target_root);
+    let ns_root = root.join(ARCHIVE_NAMESPACE_DIR);
+    let stop_at = if item_path.starts_with(&ns_root) {
+        ns_root
+    } else {
+        root.to_path_buf()
+    };
+
+    let mut cur = item_path.parent();
+    while let Some(dir) = cur {
+        if dir == stop_at || dir == root || !dir.starts_with(&stop_at) {
+            break;
+        }
+        // `remove_dir` succeeds only when the directory is genuinely empty.
+        if fs::remove_dir(dir).is_err() {
+            break;
+        }
+        cur = dir.parent();
+    }
+}
+
+/// After an archived file/folder has been deleted from disk, remove any empty mirrored
+/// scaffold parent folders and delete its SQLite tracking record.
+pub fn finalize_deleted_archive(db_path: &Path, item_id: &str) -> Result<(), String> {
+    let conn = open_db(db_path)?;
+    let (status_str, root_path, rel_path): (String, String, String) = conn
+        .query_row(
+            "SELECT i.status, t.root_path, i.target_relative_path
+             FROM archived_items i
+             JOIN archive_targets t ON t.id = i.target_root_id
+             WHERE i.id = ?1",
+            params![item_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|_| "Archived item not found".to_string())?;
+
+    if status_str == ArchiveStatus::OfflineRoot.as_str() || !is_target_online(&root_path) {
+        return Err("Cannot finalize archive deletion while the target root is offline".into());
+    }
+
+    let full_path = join_target_path(&root_path, &rel_path);
+    prune_empty_archive_parents(&full_path, &root_path);
+
+    conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn measure_tree(path: &Path) -> Result<(u64, u64, bool), String> {
     let meta = fs::symlink_metadata(path).map_err(|e| format!("Cannot read source metadata: {e}"))?;
     if !meta.is_dir() {
@@ -613,6 +666,9 @@ struct CopyTracker<'a> {
     bytes_copied: u64,
     files_copied: u64,
     last_emit: Instant,
+    last_speed_at: Instant,
+    last_speed_bytes: u64,
+    speed_bps: f64,
     cancel: &'a AtomicBool,
     on_progress: &'a mut dyn FnMut(ArchiveProgress),
 }
@@ -633,6 +689,18 @@ impl<'a> CopyTracker<'a> {
 
     fn emit(&mut self, force: bool) {
         if force || self.last_emit.elapsed().as_millis() >= 120 {
+            let dt = self.last_speed_at.elapsed().as_secs_f64();
+            if dt >= 0.08 && self.bytes_copied >= self.last_speed_bytes {
+                let delta = (self.bytes_copied - self.last_speed_bytes) as f64;
+                let instant_bps = delta / dt;
+                self.speed_bps = if self.speed_bps <= 0.0 {
+                    instant_bps
+                } else {
+                    self.speed_bps * 0.65 + instant_bps * 0.35
+                };
+                self.last_speed_bytes = self.bytes_copied;
+                self.last_speed_at = Instant::now();
+            }
             (self.on_progress)(ArchiveProgress {
                 item_id: self.item_id.to_string(),
                 op: self.op.to_string(),
@@ -641,6 +709,7 @@ impl<'a> CopyTracker<'a> {
                 total_bytes: self.total_bytes,
                 files_copied: self.files_copied,
                 total_files: self.total_files,
+                bytes_per_sec: self.speed_bps.max(0.0).round() as u64,
             });
             self.last_emit = Instant::now();
         }
@@ -896,6 +965,7 @@ where
         }
     }
 
+    let now = Instant::now();
     let mut tracker = CopyTracker {
         item_id: &item_id,
         op: "archive",
@@ -904,7 +974,10 @@ where
         total_files: expected_files,
         bytes_copied: 0,
         files_copied: 0,
-        last_emit: Instant::now(),
+        last_emit: now,
+        last_speed_at: now,
+        last_speed_bytes: 0,
+        speed_bps: 0.0,
         cancel,
         on_progress: &mut on_progress,
     };
@@ -912,12 +985,14 @@ where
 
     if let Err(err) = copy_tree_streaming(src, &part_dest, &mut tracker) {
         let _ = remove_path_if_exists(&part_dest);
+        prune_empty_archive_parents(&dest, &target_root);
         let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id]);
         return Err(err);
     }
 
     if let Err(err) = tracker.check_cancel() {
         let _ = remove_path_if_exists(&part_dest);
+        prune_empty_archive_parents(&dest, &target_root);
         let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id]);
         return Err(err);
     }
@@ -926,6 +1001,7 @@ where
         Ok(v) => v,
         Err(err) => {
             let _ = remove_path_if_exists(&part_dest);
+            prune_empty_archive_parents(&dest, &target_root);
             let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id]);
             return Err(err);
         }
@@ -933,6 +1009,7 @@ where
 
     if copied_files != expected_files || copied_bytes != expected_bytes {
         let _ = remove_path_if_exists(&part_dest);
+        prune_empty_archive_parents(&dest, &target_root);
         let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id]);
         return Err(format!(
             "Archive verification failed (expected {expected_files} files / {expected_bytes} bytes, got {copied_files} files / {copied_bytes} bytes). Source was left untouched."
@@ -941,6 +1018,7 @@ where
 
     if let Err(e) = fs::rename(&part_dest, &dest) {
         let _ = remove_path_if_exists(&part_dest);
+        prune_empty_archive_parents(&dest, &target_root);
         let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id]);
         return Err(format!(
             "Failed to finalize archive rename ({}): {e}. Source was left untouched.",
@@ -1058,6 +1136,7 @@ where
     }
 
     let (expected_bytes, expected_files, _) = measure_tree(&archive_src)?;
+    let now = Instant::now();
     let mut tracker = CopyTracker {
         item_id,
         op: "restore",
@@ -1066,7 +1145,10 @@ where
         total_files: expected_files,
         bytes_copied: 0,
         files_copied: 0,
-        last_emit: Instant::now(),
+        last_emit: now,
+        last_speed_at: now,
+        last_speed_bytes: 0,
+        speed_bps: 0.0,
         cancel,
         on_progress: &mut on_progress,
     };
@@ -1125,8 +1207,9 @@ where
 
     tracker.emit(true);
 
-    // Delete archived copy & tracking DB record.
+    // Delete archived copy, prune empty scaffold folders, and remove tracking DB record.
     let _ = remove_path_if_exists(&archive_src);
+    prune_empty_archive_parents(&archive_src, &target_root);
     conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id])
         .map_err(|e| format!("Restored files, but failed to remove DB record: {e}"))?;
 
@@ -1316,6 +1399,38 @@ mod tests {
         assert_eq!(res.unwrap_err(), "Archive cancelled");
         assert!(src_file.exists(), "source must remain intact on cancel");
         assert!(list_archived_items(&db).unwrap().is_empty(), "in_progress row must be removed");
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn prunes_empty_scaffold_dirs_on_delete_and_preserves_namespace() {
+        let ws = temp_workspace("prune");
+        let db = ws.join("spacelens.db");
+        let root = ws.join("smb_root");
+        let nested_src = ws.join("deep").join("models").join("diffusion_models");
+        let src_file = nested_src.join("model.safetensors");
+        let cancel = AtomicBool::new(false);
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&nested_src).unwrap();
+        fs::write(&src_file, b"weights").unwrap();
+
+        let tgt = add_target(&db, "SMB Share", &root.to_string_lossy()).unwrap();
+        let archived =
+            archive_item(&db, &src_file.to_string_lossy(), &tgt.id, &cancel, |_| {}).unwrap();
+        let ns_dir = root.join(ARCHIVE_NAMESPACE_DIR);
+        let archived_parent = Path::new(&archived.target_full_path).parent().unwrap().to_path_buf();
+        assert!(archived_parent.is_dir());
+
+        // Simulate OS delete of the archived file, then finalize
+        fs::remove_file(&archived.target_full_path).unwrap();
+        finalize_deleted_archive(&db, &archived.id).unwrap();
+
+        assert!(!archived_parent.exists(), "empty scaffold dirs should be pruned");
+        assert!(ns_dir.is_dir(), "spacelens namespace dir must remain");
+        assert!(ns_dir.join(ARCHIVE_README_FILE).is_file());
+        assert!(ns_dir.join(ARCHIVE_MARKER_FILE).is_file());
+        assert!(list_archived_items(&db).unwrap().is_empty());
 
         let _ = fs::remove_dir_all(&ws);
     }

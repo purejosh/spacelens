@@ -12,6 +12,7 @@ interface DeleteConfirmDialogProps {
   itemCount: number;
   totalBytes: number;
   permanent: boolean;
+  networkShare?: boolean;
   platform: AppPlatform;
   onCancel: () => void;
   onConfirm: () => void;
@@ -25,6 +26,7 @@ export function DeleteConfirmDialog({
   itemCount,
   totalBytes,
   permanent,
+  networkShare = false,
   platform,
   onCancel,
   onConfirm,
@@ -46,11 +48,13 @@ export function DeleteConfirmDialog({
   const noun = itemCount === 1 ? 'item' : 'items';
   const target = trashName(platform);
 
-  const description = permanent
-    ? `${platform === 'windows' ? 'The Recycle Bin' : 'Trash'} is unavailable for these items. Permanently deleting cannot be undone.`
-    : platform === 'windows'
-      ? `Items will be moved to the ${target}, where they can be recovered or permanently deleted at your discretion.`
-      : `Items will be moved to the ${target}, where they can be restored or permanently deleted whenever you choose.`;
+  const description = networkShare
+    ? `Network shares (SMB/NFS) do not have a ${target}. Deleting ${itemCount === 1 ? 'this item' : 'these items'} will permanently remove ${itemCount === 1 ? 'it' : 'them'} and clean up empty scaffold folders. This cannot be undone.`
+    : permanent
+      ? `${platform === 'windows' ? 'The Recycle Bin' : 'Trash'} is unavailable for these items. Permanently deleting cannot be undone.`
+      : platform === 'windows'
+        ? `Items will be moved to the ${target}, where they can be recovered or permanently deleted at your discretion.`
+        : `Items will be moved to the ${target}, where they can be restored or permanently deleted whenever you choose.`;
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
@@ -184,7 +188,7 @@ export function AboutDialog({ theme, platform, onClose }: AboutDialogProps) {
           </svg>
           <div className="modal-title-group" style={{ flex: 1 }}>
             <h2 id="about-title" className="modal-title">SpaceLens</h2>
-            <p className="modal-desc mono">Version 0.5.1 · app.spacelens.diskanalyzer</p>
+            <p className="modal-desc mono">Version 0.5.2 · app.spacelens.diskanalyzer</p>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close about dialog">
             <X size={15} />

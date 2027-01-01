@@ -309,6 +309,17 @@ async fn break_archive_association(
 }
 
 #[tauri::command]
+async fn finalize_deleted_archive(
+    state: State<'_, ArchiveState>,
+    item_id: String,
+) -> Result<(), String> {
+    let db = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || archive::finalize_deleted_archive(&db, &item_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn reveal_in_explorer(path: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
@@ -420,6 +431,7 @@ pub fn run() {
             restore_item,
             cancel_archive_transfer,
             break_archive_association,
+            finalize_deleted_archive,
             reveal_in_explorer,
             open_external_url,
         ])

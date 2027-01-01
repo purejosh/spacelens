@@ -203,6 +203,11 @@ export function formatBytes(bytes: number, decimals = 1): string {
   return `${val.toFixed(d)} ${units[i]}`;
 }
 
+export function formatSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '0 B/s';
+  return `${formatBytes(bytesPerSec)}/s`;
+}
+
 export function formatCount(count: number): string {
   return count.toLocaleString('en-US');
 }

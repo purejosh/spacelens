@@ -126,10 +126,7 @@ export function ArchivedView({
         </div>
         <div className="archive-num-cell mono">{formatBytes(item.sizeBytes)}</div>
         <div className="archive-num-cell hide-md">{formatRelativeDate(item.archivedAt)}</div>
-        <div
-          className="archive-status-cell"
-          style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}
-        >
+        <div className="archive-status-cell">
           {isTransferring ? (
             <>
               <button
@@ -138,7 +135,7 @@ export function ArchivedView({
                 title="View active transfer progress"
                 onClick={onOpenTransfers}
               >
-                {pct !== null ? `${pct}%` : meta.label}
+                Transferring
               </button>
               <button
                 type="button"

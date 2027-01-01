@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { Archive, ArrowLeftRight, RotateCcw, X } from 'lucide-react';
 import type { ArchiveProgress, ArchivedItem } from '../types/disk';
-import { formatBytes, formatCount } from '../lib/categories';
+import { formatBytes, formatCount, formatSpeed } from '../lib/categories';
 
 interface TransfersModalProps {
   activeTransfers: Record<string, ArchiveProgress>;
@@ -119,6 +119,9 @@ export function TransfersModal({
                     <span>
                       {formatBytes(p.bytesCopied)} / {formatBytes(p.totalBytes)}
                     </span>
+                    {p.bytesPerSec && p.bytesPerSec > 0 ? (
+                      <span className="transfer-speed">· {formatSpeed(p.bytesPerSec)}</span>
+                    ) : null}
                     {p.totalFiles > 0 && (
                       <span className="transfer-files">
                         {formatCount(p.filesCopied)} / {formatCount(p.totalFiles)} files

@@ -26,6 +26,7 @@ import {
   fetchDrives,
   fetchPlatform,
   fetchSystemAccentColor,
+  finalizeDeletedArchive,
   isTauriRuntime,
   listArchiveTargets,
   listArchivedItems,
@@ -112,6 +113,17 @@ function isSameMountedDrive(a: DriveInfo, b: DriveInfo): boolean {
   return true;
 }
 
+function errorText(err: unknown, fallback: string): string {
+  if (typeof err === 'string' && err.trim()) return err;
+  if (err instanceof Error && err.message.trim()) return err.message;
+  return fallback;
+}
+
+function isNetworkSharePath(path: string): boolean {
+  const p = path.trim();
+  return p.startsWith('\\\\') || p.startsWith('//');
+}
+
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [platform, setPlatform] = useState<AppPlatform>(detectFallbackPlatform);
@@ -153,6 +165,7 @@ export function App() {
   const [pendingArchiveDelete, setPendingArchiveDelete] = useState<{
     item: ArchivedItem;
     permanent: boolean;
+    networkShare: boolean;
   } | null>(null);
   const [closePromptOpen, setClosePromptOpen] = useState(false);
   const [restoreConflict, setRestoreConflict] = useState<PendingRestoreConflict | null>(null);
@@ -639,8 +652,7 @@ export function App() {
           `Archived to ${created.targetLabel} · ${formatBytes(node.size)} freed locally`,
         );
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Archive failed';
-        showToast(msg);
+        showToast(errorText(err, 'Archive failed'));
         void loadArchiveState();
       } finally {
         setActiveTransfers((prev) => {
@@ -683,7 +695,7 @@ export function App() {
         setArchivedItems((prev) => prev.filter((i) => i.id !== item.id));
         showToast(`Restored to ${resp.restoredPath} (${formatBytes(resp.sizeBytes)})`);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Restore failed');
+        showToast(errorText(err, 'Restore failed'));
         void handleRefreshArchiveHealth();
       } finally {
         setActiveTransfers((prev) => {
@@ -738,7 +750,9 @@ export function App() {
   }, [showToast]);
 
   const handleDeleteArchive = useCallback((item: ArchivedItem) => {
-    setPendingArchiveDelete({ item, permanent: false });
+    const networkShare =
+      isNetworkSharePath(item.targetFullPath) || isNetworkSharePath(item.targetRootPath);
+    setPendingArchiveDelete({ item, permanent: networkShare, networkShare });
   }, []);
 
   const executePendingArchiveDelete = useCallback(async () => {
@@ -756,7 +770,7 @@ export function App() {
       return;
     }
     if (!req.permanent && res.trashUnavailable) {
-      setPendingArchiveDelete({ item: req.item, permanent: true });
+      setPendingArchiveDelete({ item: req.item, permanent: true, networkShare: false });
       return;
     }
     if (!res.ok) {
@@ -765,16 +779,14 @@ export function App() {
     }
 
     try {
-      await breakArchiveAssociation(req.item.id);
+      await finalizeDeletedArchive(req.item.id);
       setArchivedItems((prev) => prev.filter((i) => i.id !== req.item.id));
       const bin = platform === 'windows' ? 'Recycle Bin' : 'Trash';
       const verb = req.permanent ? 'Permanently deleted archive' : `Moved archive to ${bin}`;
       showToast(`${verb} · ${formatBytes(req.item.sizeBytes)} freed`);
     } catch (err) {
       showToast(
-        err instanceof Error
-          ? `Deleted files, but failed to clear tracking record: ${err.message}`
-          : 'Deleted files, but failed to clear tracking record',
+        `Deleted files, but failed to clear tracking record: ${errorText(err, 'Unknown error')}`,
       );
       void handleRefreshArchiveHealth();
     }
@@ -1557,6 +1569,7 @@ export function App() {
           itemCount={1}
           totalBytes={pendingArchiveDelete.item.sizeBytes}
           permanent={pendingArchiveDelete.permanent}
+          networkShare={pendingArchiveDelete.networkShare}
           platform={platform}
           onCancel={() => setPendingArchiveDelete(null)}
           onConfirm={() => void executePendingArchiveDelete()}

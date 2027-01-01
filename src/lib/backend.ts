@@ -409,6 +409,16 @@ export async function breakArchiveAssociation(itemId: string): Promise<void> {
   if (idx >= 0) PREVIEW_ARCHIVED.splice(idx, 1);
 }
 
+export async function finalizeDeletedArchive(itemId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('finalize_deleted_archive', { itemId });
+    return;
+  }
+  const idx = PREVIEW_ARCHIVED.findIndex((i) => i.id === itemId);
+  if (idx >= 0) PREVIEW_ARCHIVED.splice(idx, 1);
+}
+
 export async function openExternalUrl(url: string): Promise<void> {
   if (!url.startsWith('https://') && !url.startsWith('http://')) return;
   if (isTauriRuntime()) {
