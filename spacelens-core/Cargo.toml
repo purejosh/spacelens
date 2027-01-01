@@ -7,6 +7,7 @@ description = "Fast NTFS Master File Table (MFT) and parallel filesystem scanner
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 rayon = "1.10"
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

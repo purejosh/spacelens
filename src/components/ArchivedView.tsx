@@ -1,0 +1,282 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Archive,
+  ChevronRight,
+  Copy,
+  File as FileIcon,
+  Folder,
+  RefreshCw,
+  RotateCcw,
+  Settings,
+  Unlink2,
+} from 'lucide-react';
+import type { ArchiveStatus, ArchiveTarget, ArchivedItem } from '../types/disk';
+import { formatBytes, formatRelativeDate } from '../lib/categories';
+
+interface ArchivedViewProps {
+  items: ArchivedItem[];
+  targets: ArchiveTarget[];
+  isRefreshing: boolean;
+  onRefreshHealth: () => void;
+  onOpenSettings: () => void;
+  onRestore: (item: ArchivedItem) => void;
+  onBreakAssociation: (item: ArchivedItem) => void;
+  onCopyPath: (path: string) => void;
+}
+
+function statusMeta(status: ArchiveStatus): { label: string; className: string } {
+  switch (status) {
+    case 'healthy':
+      return { label: 'Healthy', className: 'status-pill healthy' };
+    case 'offline_root':
+      return { label: 'Offline Root', className: 'status-pill offline' };
+    case 'missing':
+      return { label: 'Missing', className: 'status-pill missing' };
+    case 'in_progress':
+      return { label: 'Transferring…', className: 'status-pill progress' };
+  }
+}
+
+export function ArchivedView({
+  items,
+  targets,
+  isRefreshing,
+  onRefreshHealth,
+  onOpenSettings,
+  onRestore,
+  onBreakAssociation,
+  onCopyPath,
+}: ArchivedViewProps) {
+  const [missingOpen, setMissingOpen] = useState(true);
+  const [menu, setMenu] = useState<{ x: number; y: number; item: ArchivedItem } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menu) return;
+    function onDown(e: MouseEvent) {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenu(null);
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') setMenu(null);
+    }
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [menu]);
+
+  const activeItems = items.filter((i) => i.status !== 'missing');
+  const missingItems = items.filter((i) => i.status === 'missing');
+  const totalBytes = items.reduce((acc, i) => acc + i.sizeBytes, 0);
+
+  function renderRow(item: ArchivedItem) {
+    const meta = statusMeta(item.status);
+    const basename = item.sourcePath.split(/[\\/]/).filter(Boolean).pop() ?? item.sourcePath;
+    return (
+      <div
+        key={item.id}
+        className="archive-row"
+        role="row"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenu({ x: e.clientX, y: e.clientY, item });
+        }}
+      >
+        <div className="archive-item-cell">
+          {item.itemType === 'folder' ? (
+            <Folder size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+          ) : (
+            <FileIcon size={13.5} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
+          )}
+          <span className="archive-item-name" title={item.sourcePath}>
+            {basename}
+          </span>
+        </div>
+        <div className="archive-path-cell mono" title={item.sourcePath}>
+          {item.sourcePath}
+        </div>
+        <div className="archive-target-cell" title={item.targetFullPath}>
+          {item.targetLabel}
+        </div>
+        <div className="archive-num-cell mono">{formatBytes(item.sizeBytes)}</div>
+        <div className="archive-num-cell hide-md">{formatRelativeDate(item.archivedAt)}</div>
+        <div className="archive-status-cell">
+          <span className={meta.className}>{meta.label}</span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <section className="archived-view glass-panel" aria-label="Archived items">
+      <div className="archived-toolbar">
+        <div className="archived-summary">
+          <Archive size={15} style={{ color: 'var(--accent)' }} />
+          <span className="archived-title">Cold Storage Archive</span>
+          <span className="pane-subtitle mono">
+            · {items.length} item{items.length === 1 ? '' : 's'} · {formatBytes(totalBytes)} ·{' '}
+            {targets.length} target{targets.length === 1 ? '' : 's'}
+          </span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            id="archive-manage-targets-btn"
+            className="toolbar-ghost-btn"
+            onClick={onOpenSettings}
+          >
+            <Settings size={13} />
+            Targets
+          </button>
+          <button
+            id="archive-refresh-health-btn"
+            className="toolbar-ghost-btn"
+            onClick={onRefreshHealth}
+            disabled={isRefreshing}
+          >
+            <RefreshCw size={13} className={isRefreshing ? 'spin' : undefined} />
+            {isRefreshing ? 'Checking…' : 'Refresh Health'}
+          </button>
+        </div>
+      </div>
+
+      {items.length === 0 ? (
+        <div className="empty-state" style={{ flex: 1, justifyContent: 'center' }}>
+          <Archive size={28} opacity={0.45} />
+          <span style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+            No archived items tracked yet
+          </span>
+          <span>
+            Right-click any file or folder in Explorer and choose <strong>Archive to</strong>.
+          </span>
+          {targets.length === 0 && (
+            <button
+              className="modal-btn primary"
+              style={{ marginTop: 8, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              onClick={onOpenSettings}
+            >
+              <Settings size={13} />
+              Configure Archive Target
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="archived-scroll">
+          <div className="archive-header-row" role="row">
+            <span>Item</span>
+            <span>Original Path</span>
+            <span>Target</span>
+            <span style={{ textAlign: 'right' }}>Size</span>
+            <span className="hide-md" style={{ textAlign: 'right' }}>
+              Archived
+            </span>
+            <span style={{ textAlign: 'right' }}>Status</span>
+          </div>
+
+          <div className="archive-list">
+            {activeItems.length === 0 ? (
+              <div className="target-empty" style={{ margin: '10px 6px' }}>
+                No healthy or offline archived items.
+              </div>
+            ) : (
+              activeItems.map(renderRow)
+            )}
+          </div>
+
+          {missingItems.length > 0 && (
+            <div className="missing-section">
+              <button
+                id="missing-section-toggle"
+                className="missing-toggle"
+                onClick={() => setMissingOpen((o) => !o)}
+                aria-expanded={missingOpen}
+              >
+                <ChevronRight
+                  size={14}
+                  className={`tree-chevron ${missingOpen ? 'expanded' : ''}`}
+                />
+                <AlertTriangle size={13} style={{ color: 'var(--danger)' }} />
+                <span>Missing / Broken</span>
+                <span className="missing-count mono">{missingItems.length}</span>
+              </button>
+              {missingOpen && <div className="archive-list">{missingItems.map(renderRow)}</div>}
+            </div>
+          )}
+        </div>
+      )}
+
+      {menu && (
+        <div
+          ref={menuRef}
+          className="context-menu"
+          style={{
+            left: Math.min(window.innerWidth - 220, Math.max(8, menu.x)),
+            top: Math.min(window.innerHeight - 190, Math.max(8, menu.y)),
+          }}
+          role="menu"
+        >
+          <button
+            id="archive-menu-restore"
+            className="menu-item"
+            role="menuitem"
+            disabled={
+              menu.item.status === 'offline_root' ||
+              menu.item.status === 'missing' ||
+              menu.item.status === 'in_progress'
+            }
+            onClick={() => {
+              const target = menu.item;
+              setMenu(null);
+              onRestore(target);
+            }}
+          >
+            <RotateCcw size={14} />
+            Restore
+          </button>
+
+          {menu.item.status === 'missing' && (
+            <button
+              id="archive-menu-break"
+              className="menu-item danger"
+              role="menuitem"
+              onClick={() => {
+                const target = menu.item;
+                setMenu(null);
+                onBreakAssociation(target);
+              }}
+            >
+              <Unlink2 size={14} />
+              Break Association
+            </button>
+          )}
+
+          <div className="menu-sep" />
+          <button
+            className="menu-item"
+            role="menuitem"
+            onClick={() => {
+              onCopyPath(menu.item.sourcePath);
+              setMenu(null);
+            }}
+          >
+            <Copy size={14} />
+            Copy Original Path
+          </button>
+          <button
+            className="menu-item"
+            role="menuitem"
+            onClick={() => {
+              onCopyPath(menu.item.targetFullPath);
+              setMenu(null);
+            }}
+          >
+            <Copy size={14} />
+            Copy Target Path
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}

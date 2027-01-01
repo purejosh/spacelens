@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Archive,
   ArrowLeft,
   ArrowUp,
   ChevronDown,
@@ -11,6 +12,7 @@ import {
   Moon,
   RefreshCw,
   Search,
+  Settings,
   Sun,
   X,
   Zap,
@@ -18,7 +20,11 @@ import {
 import type { DiskNode, DriveInfo, LayoutMode, ScanMode, ThemeMode } from '../types/disk';
 import { formatBytes } from '../lib/categories';
 
+export type AppView = 'explorer' | 'archived';
+
 interface TopBarProps {
+  activeView: AppView;
+  archivedCount: number;
   drives: DriveInfo[];
   activeDrive: DriveInfo | null;
   scanMode: ScanMode;
@@ -30,6 +36,8 @@ interface TopBarProps {
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   layoutMode: LayoutMode;
   theme: ThemeMode;
+  onViewChange: (view: AppView) => void;
+  onOpenSettings: () => void;
   onSelectDrive: (drive: DriveInfo) => void;
   onRescan: () => void;
   onCancelScan: () => void;
@@ -43,6 +51,8 @@ interface TopBarProps {
 }
 
 export function TopBar({
+  activeView,
+  archivedCount,
   drives,
   activeDrive,
   scanMode,
@@ -54,6 +64,8 @@ export function TopBar({
   searchInputRef,
   layoutMode,
   theme,
+  onViewChange,
+  onOpenSettings,
   onSelectDrive,
   onRescan,
   onCancelScan,
@@ -100,6 +112,31 @@ export function TopBar({
         </div>
         <h1 className="brand-name">SpaceLens</h1>
       </button>
+
+      {/* Primary View Switcher */}
+      <div className="view-switcher" role="tablist" aria-label="Workspace view">
+        <button
+          id="view-explorer-tab"
+          role="tab"
+          aria-selected={activeView === 'explorer'}
+          className={`view-tab-btn ${activeView === 'explorer' ? 'active' : ''}`}
+          onClick={() => onViewChange('explorer')}
+        >
+          <LayoutGrid size={13} />
+          Explorer
+        </button>
+        <button
+          id="view-archived-tab"
+          role="tab"
+          aria-selected={activeView === 'archived'}
+          className={`view-tab-btn ${activeView === 'archived' ? 'active' : ''}`}
+          onClick={() => onViewChange('archived')}
+        >
+          <Archive size={13} />
+          Archived
+          {archivedCount > 0 && <span className="tab-badge mono">{archivedCount}</span>}
+        </button>
+      </div>
 
       <div className="toolbar-divider" />
 
@@ -321,6 +358,17 @@ export function TopBar({
           <Moon size={14} />
         </button>
       </div>
+
+      {/* Settings (Archive Targets) */}
+      <button
+        id="open-settings-btn"
+        className="icon-btn"
+        onClick={onOpenSettings}
+        title="Settings — Archive Targets"
+        aria-label="Settings — Archive Targets"
+      >
+        <Settings size={15} />
+      </button>
     </header>
   );
 }

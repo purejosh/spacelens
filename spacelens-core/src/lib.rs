@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod categories;
 pub mod drives;
 pub mod models;

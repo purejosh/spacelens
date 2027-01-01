@@ -1,6 +1,16 @@
+import { useState } from 'react';
+import {
+  Archive,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  Filter,
+  FolderOpen,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
 import { useEffect, useRef } from 'react';
-import { Copy, ExternalLink, Filter, FolderOpen, RotateCcw, Trash2 } from 'lucide-react';
-import type { DiskNode } from '../types/disk';
+import type { ArchiveTarget, DiskNode } from '../types/disk';
 
 export interface ContextMenuState {
   x: number;
@@ -13,27 +23,34 @@ export interface ContextMenuState {
 interface ContextMenuProps {
   menu: ContextMenuState;
   hasFilter: boolean;
+  archiveTargets: ArchiveTarget[];
   onClose: () => void;
   onZoom: (node: DiskNode) => void;
   onCopyPath: (path: string) => void;
   onReveal: (path: string) => void;
   onFilterExt: (ext: string) => void;
   onClearFilter: () => void;
+  onArchive: (node: DiskNode, path: string, targetId: string) => void;
+  onOpenArchiveSettings: () => void;
   onDelete: () => void;
 }
 
 export function ContextMenu({
   menu,
   hasFilter,
+  archiveTargets,
   onClose,
   onZoom,
   onCopyPath,
   onReveal,
   onFilterExt,
   onClearFilter,
+  onArchive,
+  onOpenArchiveSettings,
   onDelete,
 }: ContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
+  const [archiveSubOpen, setArchiveSubOpen] = useState(false);
 
   useEffect(() => {
     function handleDown(e: MouseEvent) {
@@ -50,8 +67,8 @@ export function ContextMenu({
     };
   }, [onClose]);
 
-  const left = Math.min(window.innerWidth - 220, Math.max(8, menu.x));
-  const top = Math.min(window.innerHeight - 230, Math.max(8, menu.y));
+  const left = Math.min(window.innerWidth - 230, Math.max(8, menu.x));
+  const top = Math.min(window.innerHeight - 280, Math.max(8, menu.y));
   const deleteLabel =
     menu.selectedCount > 1 ? `Delete ${menu.selectedCount} items…` : 'Delete';
 
@@ -98,6 +115,77 @@ export function ContextMenu({
         <ExternalLink size={14} />
         Reveal in Explorer
       </button>
+
+      <div className="menu-sep" />
+
+      {/* Cold-Storage Archive */}
+      {archiveTargets.length === 0 ? (
+        <button
+          id="context-archive-setup-btn"
+          className="menu-item"
+          role="menuitem"
+          onClick={() => {
+            onOpenArchiveSettings();
+            onClose();
+          }}
+        >
+          <Archive size={14} />
+          Archive to… (configure target)
+        </button>
+      ) : archiveTargets.length === 1 ? (
+        <button
+          id="context-archive-single-btn"
+          className="menu-item"
+          role="menuitem"
+          onClick={() => {
+            onArchive(menu.node, menu.path, archiveTargets[0].id);
+            onClose();
+          }}
+        >
+          <Archive size={14} />
+          Archive to → {archiveTargets[0].label}
+        </button>
+      ) : (
+        <div
+          className="menu-submenu-wrap"
+          onMouseEnter={() => setArchiveSubOpen(true)}
+          onMouseLeave={() => setArchiveSubOpen(false)}
+        >
+          <button
+            id="context-archive-multi-btn"
+            className="menu-item"
+            role="menuitem"
+            aria-haspopup="menu"
+            aria-expanded={archiveSubOpen}
+            onClick={() => setArchiveSubOpen((o) => !o)}
+          >
+            <Archive size={14} />
+            <span style={{ flex: 1 }}>Archive to</span>
+            <ChevronRight size={13} opacity={0.65} />
+          </button>
+          {archiveSubOpen && (
+            <div className="context-submenu" role="menu">
+              {archiveTargets.map((t) => (
+                <button
+                  key={t.id}
+                  className="menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    onArchive(menu.node, menu.path, t.id);
+                    onClose();
+                  }}
+                >
+                  <span className={`status-dot ${t.online ? 'online' : 'offline'}`} />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {t.label}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {!menu.node.isDir && menu.node.ext && (
         <>
           <div className="menu-sep" />

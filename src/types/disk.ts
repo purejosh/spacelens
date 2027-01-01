@@ -113,3 +113,57 @@ export interface DeleteItemResult {
   usedPermanent: boolean;
 }
 
+export type ArchiveStatus = 'healthy' | 'offline_root' | 'missing' | 'in_progress';
+
+export interface ArchiveTarget {
+  id: string;
+  label: string;
+  rootPath: string;
+  createdAt: number;
+  online: boolean;
+}
+
+export interface ArchivedItem {
+  id: string;
+  sourcePath: string;
+  targetRootId: string;
+  targetLabel: string;
+  targetRootPath: string;
+  targetRelativePath: string;
+  targetFullPath: string;
+  itemType: 'file' | 'folder';
+  sizeBytes: number;
+  fileCount: number;
+  archivedAt: number;
+  status: ArchiveStatus;
+}
+
+export interface ArchiveProgress {
+  op: 'archive' | 'restore';
+  itemPath: string;
+  bytesCopied: number;
+  totalBytes: number;
+  filesCopied: number;
+  totalFiles: number;
+}
+
+export type RestoreConflictMode =
+  | 'fail_if_exists'
+  | 'overwrite'
+  | 'merge'
+  | 'restore_elsewhere';
+
+export type RestoreResponse =
+  | {
+      outcome: 'restored';
+      itemId: string;
+      restoredPath: string;
+      sizeBytes: number;
+    }
+  | {
+      outcome: 'conflict';
+      existingPath: string;
+      isDir: boolean;
+    };
+
+

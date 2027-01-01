@@ -1,4 +1,14 @@
-import type { DeleteItemResult, DriveInfo, ScanProgress, ScanResult } from '../types/disk';
+import type {
+  ArchiveProgress,
+  ArchiveTarget,
+  ArchivedItem,
+  DeleteItemResult,
+  DriveInfo,
+  RestoreConflictMode,
+  RestoreResponse,
+  ScanProgress,
+  ScanResult,
+} from '../types/disk';
 import { getDemoDrives, getDemoScan } from '../data/mockDrives';
 
 declare global {
@@ -190,3 +200,161 @@ export async function revealInFileManager(path: string): Promise<boolean> {
   }
   return false;
 }
+
+// =====================================
+// Cold-Storage Archive & Restore IPC
+// =====================================
+
+const PREVIEW_TARGETS: ArchiveTarget[] = [];
+const PREVIEW_ARCHIVED: ArchivedItem[] = [];
+
+export async function listArchiveTargets(): Promise<ArchiveTarget[]> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke<ArchiveTarget[]>('list_archive_targets');
+  }
+  return [...PREVIEW_TARGETS];
+}
+
+export async function addArchiveTarget(label: string, rootPath: string): Promise<ArchiveTarget> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke<ArchiveTarget>('add_archive_target', { label, rootPath });
+  }
+  const target: ArchiveTarget = {
+    id: `tgt_${Date.now()}`,
+    label,
+    rootPath,
+    createdAt: Date.now(),
+    online: true,
+  };
+  PREVIEW_TARGETS.push(target);
+  return target;
+}
+
+export async function updateArchiveTarget(
+  id: string,
+  label: string,
+  rootPath: string,
+): Promise<ArchiveTarget> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke<ArchiveTarget>('update_archive_target', { id, label, rootPath });
+  }
+  const existing = PREVIEW_TARGETS.find((t) => t.id === id);
+  if (!existing) throw new Error('Archive target not found');
+  existing.label = label;
+  existing.rootPath = rootPath;
+  return { ...existing };
+}
+
+export async function removeArchiveTarget(id: string): Promise<void> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('remove_archive_target', { id });
+    return;
+  }
+  const idx = PREVIEW_TARGETS.findIndex((t) => t.id === id);
+  if (idx >= 0) PREVIEW_TARGETS.splice(idx, 1);
+}
+
+export async function listArchivedItems(): Promise<ArchivedItem[]> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke<ArchivedItem[]>('list_archived_items');
+  }
+  return [...PREVIEW_ARCHIVED];
+}
+
+export async function refreshArchiveHealth(): Promise<ArchivedItem[]> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke<ArchivedItem[]>('refresh_archive_health');
+  }
+  return [...PREVIEW_ARCHIVED];
+}
+
+export async function archiveItem(
+  sourcePath: string,
+  targetRootId: string,
+  onProgress?: (p: ArchiveProgress) => void,
+  previewMeta?: { isDir: boolean; sizeBytes: number; fileCount: number },
+): Promise<ArchivedItem> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const { listen } = await import('@tauri-apps/api/event');
+    const unlisten = onProgress
+      ? await listen<ArchiveProgress>('archive-progress', (ev) => onProgress(ev.payload))
+      : undefined;
+    try {
+      return await invoke<ArchivedItem>('archive_item', { sourcePath, targetRootId });
+    } finally {
+      unlisten?.();
+    }
+  }
+
+  const tgt = PREVIEW_TARGETS.find((t) => t.id === targetRootId);
+  if (!tgt) throw new Error('Archive target not found');
+  const rel = sourcePath.replace(/^[A-Za-z]:\\/, (m) => `${m[0]}/`).replace(/\\/g, '/').replace(/^\/+/, '');
+  const item: ArchivedItem = {
+    id: `arc_${Date.now()}`,
+    sourcePath,
+    targetRootId: tgt.id,
+    targetLabel: tgt.label,
+    targetRootPath: tgt.rootPath,
+    targetRelativePath: rel,
+    targetFullPath: `${tgt.rootPath.replace(/[\\/]+$/, '')}/${rel}`,
+    itemType: previewMeta?.isDir ? 'folder' : 'file',
+    sizeBytes: previewMeta?.sizeBytes ?? 0,
+    fileCount: previewMeta?.fileCount ?? 1,
+    archivedAt: Date.now(),
+    status: 'healthy',
+  };
+  PREVIEW_ARCHIVED.unshift(item);
+  return item;
+}
+
+export async function restoreItem(
+  itemId: string,
+  conflictMode: RestoreConflictMode,
+  customDestDir?: string,
+  onProgress?: (p: ArchiveProgress) => void,
+): Promise<RestoreResponse> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const { listen } = await import('@tauri-apps/api/event');
+    const unlisten = onProgress
+      ? await listen<ArchiveProgress>('archive-progress', (ev) => onProgress(ev.payload))
+      : undefined;
+    try {
+      return await invoke<RestoreResponse>('restore_item', {
+        itemId,
+        conflictMode,
+        customDestDir: customDestDir ?? null,
+      });
+    } finally {
+      unlisten?.();
+    }
+  }
+
+  const idx = PREVIEW_ARCHIVED.findIndex((i) => i.id === itemId);
+  if (idx < 0) throw new Error('Archived item not found');
+  const [removed] = PREVIEW_ARCHIVED.splice(idx, 1);
+  return {
+    outcome: 'restored',
+    itemId: removed.id,
+    restoredPath: customDestDir ? `${customDestDir}/${removed.sourcePath.split(/[\\/]/).pop()}` : removed.sourcePath,
+    sizeBytes: removed.sizeBytes,
+  };
+}
+
+export async function breakArchiveAssociation(itemId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('break_archive_association', { itemId });
+    return;
+  }
+  const idx = PREVIEW_ARCHIVED.findIndex((i) => i.id === itemId);
+  if (idx >= 0) PREVIEW_ARCHIVED.splice(idx, 1);
+}
+
