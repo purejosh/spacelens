@@ -399,6 +399,55 @@ export async function cancelArchiveTransfer(key: string): Promise<boolean> {
   return false;
 }
 
+export async function pauseArchiveTransfer(key: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<boolean>('pause_archive_transfer', { key });
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export async function resumeArchiveItem(
+  itemId: string,
+  onProgress?: (p: ArchiveProgress) => void,
+): Promise<ArchivedItem> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const { listen } = await import('@tauri-apps/api/event');
+    const unlisten = onProgress
+      ? await listen<ArchiveProgress>('archive-progress', (ev) => {
+          if (ev.payload.op === 'archive' && ev.payload.itemId === itemId) {
+            onProgress(ev.payload);
+          }
+        })
+      : undefined;
+    try {
+      return await invoke<ArchivedItem>('resume_archive_item', { itemId });
+    } finally {
+      unlisten?.();
+    }
+  }
+  const found = PREVIEW_ARCHIVED.find((i) => i.id === itemId);
+  if (!found) throw new Error('Archived item not found');
+  found.status = 'healthy';
+  found.bytesCopied = null;
+  return { ...found };
+}
+
+export async function discardInterruptedArchive(itemId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('discard_interrupted_archive', { itemId });
+    return;
+  }
+  const idx = PREVIEW_ARCHIVED.findIndex((i) => i.id === itemId);
+  if (idx >= 0) PREVIEW_ARCHIVED.splice(idx, 1);
+}
+
 export async function breakArchiveAssociation(itemId: string): Promise<void> {
   if (isTauriRuntime()) {
     const { invoke } = await import('@tauri-apps/api/core');

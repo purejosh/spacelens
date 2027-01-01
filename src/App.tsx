@@ -23,6 +23,7 @@ import {
   cancelActiveScan,
   cancelArchiveTransfer,
   detectFallbackPlatform,
+  discardInterruptedArchive,
   fetchDrives,
   fetchPlatform,
   fetchSystemAccentColor,
@@ -31,10 +32,12 @@ import {
   listArchiveTargets,
   listArchivedItems,
   listenDrivesChanged,
+  pauseArchiveTransfer,
   permanentlyDeleteItems,
   refreshArchiveHealth,
   removeArchiveTarget,
   restoreItem,
+  resumeArchiveItem,
   revealInFileManager,
   runDriveScan,
   trashItems,
@@ -652,7 +655,10 @@ export function App() {
           `Archived to ${created.targetLabel} · ${formatBytes(node.size)} freed locally`,
         );
       } catch (err) {
-        showToast(errorText(err, 'Archive failed'));
+        const msg = errorText(err, 'Archive failed');
+        showToast(
+          msg === 'Archive paused' ? 'Archive paused — progress saved for resume' : msg,
+        );
         void loadArchiveState();
       } finally {
         setActiveTransfers((prev) => {
@@ -749,6 +755,106 @@ export function App() {
     }
   }, [showToast]);
 
+  const handlePauseTransfer = useCallback(
+    async (item: ArchivedItem) => {
+      const ok =
+        (await pauseArchiveTransfer(item.id)) || (await pauseArchiveTransfer(item.sourcePath));
+      if (ok) {
+        showToast('Pausing transfer — saving checkpoint…');
+      } else {
+        showToast('No active archive transfer found to pause');
+      }
+    },
+    [showToast],
+  );
+
+  const handlePauseOneProgress = useCallback(
+    async (p: ArchiveProgress) => {
+      const ok =
+        (p.itemId ? await pauseArchiveTransfer(p.itemId) : false) ||
+        (await pauseArchiveTransfer(p.itemPath));
+      if (ok) {
+        showToast('Pausing transfer — saving checkpoint…');
+      } else {
+        showToast('Transfer already finishing or cannot be paused');
+      }
+    },
+    [showToast],
+  );
+
+  const handlePauseAllTransfers = useCallback(async () => {
+    const entries = Object.values(activeTransfersRef.current);
+    let any = false;
+    for (const p of entries) {
+      if (p.op !== 'archive') continue;
+      const ok =
+        (p.itemId ? await pauseArchiveTransfer(p.itemId) : false) ||
+        (await pauseArchiveTransfer(p.itemPath));
+      if (ok) any = true;
+    }
+    if (any) {
+      showToast('Pausing transfers — saving checkpoints…');
+    }
+  }, [showToast]);
+
+  const handleResumeTransfer = useCallback(
+    async (item: ArchivedItem) => {
+      const key = `resume:${item.id}`;
+      setArchivedItems((prev) =>
+        prev.map((i) => (i.id === item.id ? { ...i, status: 'in_progress' } : i)),
+      );
+      setActiveTransfers((prev) => ({
+        ...prev,
+        [key]: {
+          itemId: item.id,
+          op: 'archive',
+          itemPath: item.sourcePath,
+          bytesCopied: item.bytesCopied ?? 0,
+          totalBytes: item.sizeBytes,
+          filesCopied: 0,
+          totalFiles: item.fileCount,
+          resumedFromBytes: item.bytesCopied ?? 0,
+        },
+      }));
+      try {
+        const completed = await resumeArchiveItem(item.id, (p) => {
+          setActiveTransfers((prev) => ({ ...prev, [key]: p }));
+        });
+        setArchivedItems((prev) => [completed, ...prev.filter((i) => i.id !== completed.id)]);
+        showToast(
+          `Resumed and archived to ${completed.targetLabel} · ${formatBytes(completed.sizeBytes)} freed locally`,
+        );
+      } catch (err) {
+        const msg = errorText(err, 'Resume failed');
+        showToast(
+          msg === 'Archive paused' ? 'Archive paused — progress saved for resume' : msg,
+        );
+        void loadArchiveState();
+      } finally {
+        setActiveTransfers((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      }
+    },
+    [loadArchiveState, showToast],
+  );
+
+  const handleDiscardInterrupted = useCallback(
+    async (item: ArchivedItem) => {
+      try {
+        await discardInterruptedArchive(item.id);
+        setArchivedItems((prev) => prev.filter((i) => i.id !== item.id));
+        showToast('Removed partial archive files and tracking record');
+      } catch (err) {
+        showToast(errorText(err, 'Failed to clean up interrupted archive'));
+        void handleRefreshArchiveHealth();
+      }
+    },
+    [handleRefreshArchiveHealth, showToast],
+  );
+
   const handleDeleteArchive = useCallback((item: ArchivedItem) => {
     const networkShare =
       isNetworkSharePath(item.targetFullPath) || isNetworkSharePath(item.targetRootPath);
@@ -815,6 +921,17 @@ export function App() {
     allowCloseRef.current = true;
     await getCurrentWindow().close();
   }, [handleCancelAllTransfers]);
+
+  const handlePauseAndClose = useCallback(async () => {
+    setClosePromptOpen(false);
+    await handlePauseAllTransfers();
+    // Give streaming workers a brief moment to flush tail hashes and save SQLite checkpoints.
+    await new Promise((r) => window.setTimeout(r, 650));
+    if (!isTauriRuntime()) return;
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    allowCloseRef.current = true;
+    await getCurrentWindow().close();
+  }, [handlePauseAllTransfers]);
 
   const handleBreakAssociation = useCallback(
     async (item: ArchivedItem) => {
@@ -1168,7 +1285,7 @@ export function App() {
     const percent = totalBytes > 0 ? Math.min(100, Math.round((bytesCopied / totalBytes) * 100)) : 0;
     const baseLabel = hasArchive && hasRestore ? 'Transferring' : hasArchive ? 'Archiving' : 'Restoring';
     const label = list.length > 1 ? `${baseLabel} (${list.length})…` : `${baseLabel}…`;
-    return { count: list.length, bytesCopied, totalBytes, percent, label };
+    return { count: list.length, bytesCopied, totalBytes, percent, label, hasArchive, hasRestore };
   }, [activeTransfers]);
 
   return (
@@ -1266,6 +1383,9 @@ export function App() {
             onOpenTransfers={() => setTransfersOpen(true)}
             onRestore={(item) => void runRestore(item, 'fail_if_exists')}
             onDeleteArchive={handleDeleteArchive}
+            onPauseTransfer={(item) => void handlePauseTransfer(item)}
+            onResumeTransfer={(item) => void handleResumeTransfer(item)}
+            onDiscardInterrupted={(item) => void handleDiscardInterrupted(item)}
             onCancelTransfer={(item) => void handleCancelTransfer(item)}
             onBreakAssociation={(item) => void handleBreakAssociation(item)}
             onCopyPath={(p) => void handleCopyPath(p)}
@@ -1558,6 +1678,7 @@ export function App() {
         <TransfersModal
           activeTransfers={activeTransfers}
           archivedItems={archivedItems}
+          onPauseOne={(p) => void handlePauseOneProgress(p)}
           onCancelOne={(p) => void handleCancelOneProgress(p)}
           onCancelAll={() => void handleCancelAllTransfers()}
           onClose={() => setTransfersOpen(false)}
@@ -1598,8 +1719,11 @@ export function App() {
                   {transferSummary
                     ? `${transferSummary.count} item${transferSummary.count === 1 ? '' : 's'}, ${transferSummary.percent}% complete`
                     : 'active job'}
-                  ). Closing SpaceLens will cancel active transfers and clean up partial files. Your
-                  original source files will remain safe.
+                  ).{' '}
+                  {transferSummary?.hasArchive
+                    ? 'You can pause archive transfers to resume where they left off next time, or cancel and clean up partial files.'
+                    : 'Closing SpaceLens will cancel active transfers and clean up partial files.'}{' '}
+                  Your original source files will remain safe.
                 </p>
               </div>
             </div>
@@ -1612,6 +1736,15 @@ export function App() {
               >
                 Keep Running
               </button>
+              {transferSummary?.hasArchive && (
+                <button
+                  type="button"
+                  className="modal-btn primary"
+                  onClick={() => void handlePauseAndClose()}
+                >
+                  Pause &amp; Close
+                </button>
+              )}
               <button
                 type="button"
                 className="modal-btn danger"

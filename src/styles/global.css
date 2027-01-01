@@ -2868,6 +2868,52 @@ button {
   white-space: nowrap;
 }
 
+.transfer-resumed {
+  color: #d99b26;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.transfer-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.status-pill.interrupted {
+  background: rgba(217, 155, 38, 0.16);
+  color: #d99b26;
+  border: 1px solid rgba(217, 155, 38, 0.34);
+}
+
+.archive-resume-inline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--glass-border-strong);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.archive-resume-inline:hover {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+
+.archive-row-progress.interrupted {
+  background: #d99b26;
+}
+
 .transfer-files {
   margin-left: auto;
   color: var(--text-tertiary);
@@ -2878,6 +2924,17 @@ button {
   border-radius: 0;
   background: linear-gradient(90deg, #2ce0f0, #ffe600);
   box-shadow: 0 0 8px rgba(44, 224, 240, 0.65);
+}
+
+[data-theme='cyberpunk'] .archive-row-progress.interrupted {
+  background: #ff9d00;
+  box-shadow: 0 0 8px rgba(255, 157, 0, 0.55);
+}
+
+[data-theme='cyberpunk'] .status-pill.interrupted {
+  background: rgba(255, 157, 0, 0.14);
+  color: #ffae2b;
+  border-color: rgba(255, 157, 0, 0.42);
 }
 
 [data-theme='cyberpunk'] .transfer-card {

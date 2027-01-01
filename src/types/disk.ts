@@ -116,7 +116,7 @@ export interface DeleteItemResult {
   usedPermanent: boolean;
 }
 
-export type ArchiveStatus = 'healthy' | 'offline_root' | 'missing' | 'in_progress';
+export type ArchiveStatus = 'healthy' | 'offline_root' | 'missing' | 'in_progress' | 'interrupted';
 
 export interface ArchiveTarget {
   id: string;
@@ -139,6 +139,7 @@ export interface ArchivedItem {
   fileCount: number;
   archivedAt: number;
   status: ArchiveStatus;
+  bytesCopied?: number | null;
 }
 
 export interface ArchiveProgress {
@@ -150,6 +151,7 @@ export interface ArchiveProgress {
   filesCopied: number;
   totalFiles: number;
   bytesPerSec?: number;
+  resumedFromBytes?: number;
 }
 
 export type RestoreConflictMode =

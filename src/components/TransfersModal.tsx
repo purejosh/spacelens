@@ -1,11 +1,12 @@
 import { useEffect } from 'react';
-import { Archive, ArrowLeftRight, RotateCcw, X } from 'lucide-react';
+import { Archive, ArrowLeftRight, Pause, RotateCcw, X } from 'lucide-react';
 import type { ArchiveProgress, ArchivedItem } from '../types/disk';
 import { formatBytes, formatCount, formatSpeed } from '../lib/categories';
 
 interface TransfersModalProps {
   activeTransfers: Record<string, ArchiveProgress>;
   archivedItems: ArchivedItem[];
+  onPauseOne: (progress: ArchiveProgress) => void;
   onCancelOne: (progress: ArchiveProgress) => void;
   onCancelAll: () => void;
   onClose: () => void;
@@ -18,6 +19,7 @@ function getBasename(p: string): string {
 export function TransfersModal({
   activeTransfers,
   archivedItems,
+  onPauseOne,
   onCancelOne,
   onCancelAll,
   onClose,
@@ -93,14 +95,27 @@ export function TransfersModal({
                         {targetLabel ? ` → ${targetLabel}` : ''}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      className="scan-cancel-inline"
-                      onClick={() => onCancelOne(p)}
-                      title="Cancel transfer and clean up partial files"
-                    >
-                      Cancel
-                    </button>
+                    <div className="transfer-card-actions">
+                      {p.op === 'archive' && (
+                        <button
+                          type="button"
+                          className="archive-resume-inline"
+                          onClick={() => onPauseOne(p)}
+                          title="Pause transfer and keep partial file for later resume"
+                        >
+                          <Pause size={10} style={{ marginRight: 3, verticalAlign: '-1px' }} />
+                          Pause
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="scan-cancel-inline"
+                        onClick={() => onCancelOne(p)}
+                        title="Cancel transfer and clean up partial files"
+                      >
+                        Cancel
+                      </button>
+                    </div>
                   </div>
 
                   <div
@@ -121,6 +136,11 @@ export function TransfersModal({
                     </span>
                     {p.bytesPerSec && p.bytesPerSec > 0 ? (
                       <span className="transfer-speed">· {formatSpeed(p.bytesPerSec)}</span>
+                    ) : null}
+                    {p.resumedFromBytes && p.resumedFromBytes > 0 ? (
+                      <span className="transfer-resumed">
+                        · resumed at {formatBytes(p.resumedFromBytes)}
+                      </span>
                     ) : null}
                     {p.totalFiles > 0 && (
                       <span className="transfer-files">

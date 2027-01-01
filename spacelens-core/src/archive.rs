@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -9,6 +9,9 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 const COPY_BUF_SIZE: usize = 1024 * 1024; // 1 MiB streaming buffer
+const TAIL_HASH_SIZE: u64 = 4 * 1024 * 1024; // 4 MiB tail chunk verification
+const HEAD_HASH_SIZE: u64 = 64 * 1024; // 64 KiB head chunk verification (when file > tail)
+const CHECKPOINT_INTERVAL_MS: u128 = 2000;
 const PART_SUFFIX: &str = ".spacelens_part";
 const BAK_SUFFIX: &str = ".spacelens_bak";
 pub const ARCHIVE_NAMESPACE_DIR: &str = "spacelens";
@@ -22,6 +25,7 @@ pub enum ArchiveStatus {
     OfflineRoot,
     Missing,
     InProgress,
+    Interrupted,
 }
 
 impl ArchiveStatus {
@@ -31,6 +35,7 @@ impl ArchiveStatus {
             Self::OfflineRoot => "offline_root",
             Self::Missing => "missing",
             Self::InProgress => "in_progress",
+            Self::Interrupted => "interrupted",
         }
     }
 
@@ -40,6 +45,7 @@ impl ArchiveStatus {
             "offline_root" => Self::OfflineRoot,
             "missing" => Self::Missing,
             "in_progress" => Self::InProgress,
+            "interrupted" => Self::Interrupted,
             _ => Self::Missing,
         }
     }
@@ -70,6 +76,7 @@ pub struct ArchivedItem {
     pub file_count: u64,
     pub archived_at: u64,
     pub status: ArchiveStatus,
+    pub bytes_copied: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,6 +90,7 @@ pub struct ArchiveProgress {
     pub files_copied: u64,
     pub total_files: u64,
     pub bytes_per_sec: u64,
+    pub resumed_from_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,11 +188,70 @@ pub fn open_db(db_path: &Path) -> Result<Connection, String> {
              size_bytes INTEGER NOT NULL,
              file_count INTEGER NOT NULL,
              archived_at INTEGER NOT NULL,
-             status TEXT NOT NULL CHECK(status IN ('healthy','offline_root','missing','in_progress')),
+             status TEXT NOT NULL CHECK(status IN ('healthy','offline_root','missing','in_progress','interrupted')),
              FOREIGN KEY (target_root_id) REFERENCES archive_targets(id) ON DELETE CASCADE
          );",
     )
     .map_err(|e| format!("Failed to initialize archive schema: {e}"))?;
+
+    // Migrate pre-0.6.0 databases whose status CHECK constraint lacks 'interrupted'.
+    let table_sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'archived_items'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if !table_sql.contains("'interrupted'") {
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             BEGIN TRANSACTION;
+             CREATE TABLE archived_items_v2 (
+                 id TEXT PRIMARY KEY,
+                 source_path TEXT NOT NULL,
+                 target_root_id TEXT NOT NULL,
+                 target_relative_path TEXT NOT NULL,
+                 item_type TEXT NOT NULL CHECK(item_type IN ('file','folder')),
+                 size_bytes INTEGER NOT NULL,
+                 file_count INTEGER NOT NULL,
+                 archived_at INTEGER NOT NULL,
+                 status TEXT NOT NULL CHECK(status IN ('healthy','offline_root','missing','in_progress','interrupted')),
+                 FOREIGN KEY (target_root_id) REFERENCES archive_targets(id) ON DELETE CASCADE
+             );
+             INSERT INTO archived_items_v2
+                 (id, source_path, target_root_id, target_relative_path, item_type, size_bytes, file_count, archived_at, status)
+             SELECT id, source_path, target_root_id, target_relative_path, item_type, size_bytes, file_count, archived_at, status
+             FROM archived_items;
+             DROP TABLE archived_items;
+             ALTER TABLE archived_items_v2 RENAME TO archived_items;
+             COMMIT;
+             PRAGMA foreign_keys = ON;",
+        )
+        .map_err(|e| format!("Failed to migrate archive schema: {e}"))?;
+    }
+
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS transfer_checkpoints (
+             item_id TEXT PRIMARY KEY,
+             source_size INTEGER NOT NULL,
+             source_mtime_ms INTEGER NOT NULL,
+             bytes_copied INTEGER NOT NULL,
+             files_copied INTEGER NOT NULL,
+             tail_sha256 TEXT,
+             updated_at INTEGER NOT NULL,
+             FOREIGN KEY (item_id) REFERENCES archived_items(id) ON DELETE CASCADE
+         );
+         CREATE TABLE IF NOT EXISTS transfer_files (
+             item_id TEXT NOT NULL,
+             rel_path TEXT NOT NULL,
+             size_bytes INTEGER NOT NULL,
+             mtime_ms INTEGER NOT NULL,
+             completed INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (item_id, rel_path),
+             FOREIGN KEY (item_id) REFERENCES archived_items(id) ON DELETE CASCADE
+         );",
+    )
+    .map_err(|e| format!("Failed to initialize checkpoint schema: {e}"))?;
     Ok(conn)
 }
 
@@ -465,9 +532,10 @@ pub fn list_archived_items(db_path: &Path) -> Result<Vec<ArchivedItem>, String> 
         .prepare(
             "SELECT i.id, i.source_path, i.target_root_id, t.label, t.root_path,
                     i.target_relative_path, i.item_type, i.size_bytes, i.file_count,
-                    i.archived_at, i.status
+                    i.archived_at, i.status, c.bytes_copied
              FROM archived_items i
              JOIN archive_targets t ON t.id = i.target_root_id
+             LEFT JOIN transfer_checkpoints c ON c.item_id = i.id
              ORDER BY i.archived_at DESC",
         )
         .map_err(|e| e.to_string())?;
@@ -478,6 +546,7 @@ pub fn list_archived_items(db_path: &Path) -> Result<Vec<ArchivedItem>, String> 
             let rel: String = row.get(5)?;
             let full = join_target_path(&root_path, &rel).to_string_lossy().into_owned();
             let status_str: String = row.get(10)?;
+            let bytes_copied: Option<i64> = row.get(11)?;
             Ok(ArchivedItem {
                 id: row.get(0)?,
                 source_path: row.get(1)?,
@@ -491,15 +560,41 @@ pub fn list_archived_items(db_path: &Path) -> Result<Vec<ArchivedItem>, String> 
                 file_count: row.get::<_, i64>(8)? as u64,
                 archived_at: row.get::<_, i64>(9)? as u64,
                 status: ArchiveStatus::from_db(&status_str),
+                bytes_copied: bytes_copied.map(|b| b.max(0) as u64),
             })
         })
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 
+/// Transition any orphaned `in_progress` rows (left behind after a crash or forced close)
+/// to `interrupted` so the UI offers Resume or Cancel & Clean Up instead of a stuck spinner.
+pub fn recover_interrupted_transfers(db_path: &Path) -> Result<usize, String> {
+    let conn = open_db(db_path)?;
+    let changed = conn
+        .execute(
+            "UPDATE archived_items SET status = ?1 WHERE status = ?2",
+            params![
+                ArchiveStatus::Interrupted.as_str(),
+                ArchiveStatus::InProgress.as_str()
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(changed)
+}
+
 /// Check reachability of each target root once, then verify each tracked archived item exists.
 /// Never scans unrelated files on target roots.
 pub fn refresh_archive_health(db_path: &Path) -> Result<Vec<ArchivedItem>, String> {
+    refresh_archive_health_with_active(db_path, &[])
+}
+
+/// Same as `refresh_archive_health`, but converts any `in_progress` item whose ID is not in
+/// `active_ids` into `interrupted`.
+pub fn refresh_archive_health_with_active(
+    db_path: &Path,
+    active_ids: &[String],
+) -> Result<Vec<ArchivedItem>, String> {
     let conn = open_db(db_path)?;
     let mut root_online: HashMap<String, bool> = HashMap::new();
 
@@ -521,6 +616,16 @@ pub fn refresh_archive_health(db_path: &Path) -> Result<Vec<ArchivedItem>, Strin
 
     for (id, target_id, root_path, rel_path, current_status) in items {
         if current_status == ArchiveStatus::InProgress.as_str() {
+            if !active_ids.iter().any(|a| a == &id) {
+                conn.execute(
+                    "UPDATE archived_items SET status = ?1 WHERE id = ?2",
+                    params![ArchiveStatus::Interrupted.as_str(), id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            continue;
+        }
+        if current_status == ArchiveStatus::Interrupted.as_str() {
             continue;
         }
         let online = *root_online
@@ -547,6 +652,40 @@ pub fn refresh_archive_health(db_path: &Path) -> Result<Vec<ArchivedItem>, Strin
 
     drop(conn);
     list_archived_items(db_path)
+}
+
+/// Remove an interrupted transfer's `.spacelens_part` staging file/folder, prune empty
+/// scaffold parent folders, and delete its SQLite tracking record + checkpoints.
+/// Never touches the original source file.
+pub fn discard_interrupted_archive(db_path: &Path, item_id: &str) -> Result<(), String> {
+    let conn = open_db(db_path)?;
+    let (status_str, root_path, rel_path): (String, String, String) = conn
+        .query_row(
+            "SELECT i.status, t.root_path, i.target_relative_path
+             FROM archived_items i
+             JOIN archive_targets t ON t.id = i.target_root_id
+             WHERE i.id = ?1",
+            params![item_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|_| "Archived item not found".to_string())?;
+
+    if status_str != ArchiveStatus::Interrupted.as_str()
+        && status_str != ArchiveStatus::InProgress.as_str()
+    {
+        return Err("Only interrupted transfers can be discarded".into());
+    }
+
+    if is_target_online(&root_path) {
+        let dest = join_target_path(&root_path, &rel_path);
+        let part_dest = part_sibling(&dest);
+        let _ = remove_path_if_exists(&part_dest);
+        prune_empty_archive_parents(&dest, &root_path);
+    }
+
+    conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Remove only the DB tracking record for a `missing` item (never touches disk).
@@ -657,6 +796,272 @@ fn measure_tree(path: &Path) -> Result<(u64, u64, bool), String> {
     Ok((total_bytes, total_files, true))
 }
 
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Sha256 {
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+            ],
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+
+    fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for (i, word) in w[..16].iter_mut().enumerate() {
+            let j = i * 4;
+            *word = u32::from_be_bytes([block[j], block[j + 1], block[j + 2], block[j + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+        state[5] = state[5].wrapping_add(f);
+        state[6] = state[6].wrapping_add(g);
+        state[7] = state[7].wrapping_add(h);
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_len += data.len() as u64;
+        if self.buf_len > 0 {
+            let need = 64 - self.buf_len;
+            let take = need.min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                Self::compress(&mut self.state, &self.buf);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let block: &[u8; 64] = data[..64].try_into().unwrap();
+            Self::compress(&mut self.state, block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    fn finalize(mut self) -> [u8; 32] {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+        if self.buf_len > 56 {
+            self.buf[self.buf_len..].fill(0);
+            Self::compress(&mut self.state, &self.buf);
+            self.buf_len = 0;
+        }
+        self.buf[self.buf_len..56].fill(0);
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        Self::compress(&mut self.state, &self.buf);
+        let mut out = [0u8; 32];
+        for (i, word) in self.state.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+}
+
+fn sha256_hex(bytes: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(64);
+    for b in bytes {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+fn file_mtime_ms(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn hash_file_slice(file: &mut File, offset: u64, len: u64) -> Result<[u8; 32], String> {
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| format!("Failed to seek for hash verification: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; COPY_BUF_SIZE.min(len.max(1) as usize)];
+    let mut remaining = len;
+    while remaining > 0 {
+        let want = (buf.len() as u64).min(remaining) as usize;
+        let n = file
+            .read(&mut buf[..want])
+            .map_err(|e| format!("Failed to read for hash verification: {e}"))?;
+        if n == 0 {
+            return Err("Unexpected EOF during resume hash verification".into());
+        }
+        hasher.update(&buf[..n]);
+        remaining -= n as u64;
+    }
+    Ok(hasher.finalize())
+}
+
+/// Verify that the existing bytes `[0..existing_len]` of `dst` match `src` using:
+/// - SHA-256 of the trailing chunk (up to 4 MiB ending at `existing_len`)
+/// - SHA-256 of the leading 64 KiB (when `existing_len > TAIL_HASH_SIZE`)
+/// - Optional stored checkpoint SHA-256 when `stored_bytes == Some(existing_len)`
+fn verify_partial_offset(
+    src: &mut File,
+    src_len: u64,
+    dst: &mut File,
+    existing_len: u64,
+    stored_checkpoint: Option<(u64, &str)>,
+) -> Result<bool, String> {
+    if existing_len == 0 || existing_len > src_len {
+        return Ok(false);
+    }
+
+    let tail_len = existing_len.min(TAIL_HASH_SIZE);
+    let tail_offset = existing_len - tail_len;
+    let src_tail = hash_file_slice(src, tail_offset, tail_len)?;
+    let dst_tail = hash_file_slice(dst, tail_offset, tail_len)?;
+    if src_tail != dst_tail {
+        return Ok(false);
+    }
+    if let Some((stored_bytes, stored_hex)) = stored_checkpoint {
+        if stored_bytes == existing_len && sha256_hex(&dst_tail) != stored_hex {
+            return Ok(false);
+        }
+    }
+
+    if existing_len > TAIL_HASH_SIZE {
+        let head_len = existing_len.min(HEAD_HASH_SIZE);
+        let src_head = hash_file_slice(src, 0, head_len)?;
+        let dst_head = hash_file_slice(dst, 0, head_len)?;
+        if src_head != dst_head {
+            return Ok(false);
+        }
+    }
+
+    Ok(true)
+}
+
+#[derive(Debug, Clone)]
+struct StoredCheckpoint {
+    source_size: u64,
+    source_mtime_ms: u64,
+    bytes_copied: u64,
+    tail_sha256: Option<String>,
+}
+
+struct ResumeCtx<'a> {
+    conn: &'a Connection,
+    item_id: &'a str,
+    is_single_file: bool,
+    source_size: u64,
+    source_mtime_ms: u64,
+    checkpoint: Option<StoredCheckpoint>,
+    last_db_save: Instant,
+    paused_tail_hex: Option<String>,
+}
+
+impl<'a> ResumeCtx<'a> {
+    fn save_progress(&mut self, bytes_copied: u64, files_copied: u64, tail_hex: Option<&str>) {
+        let _ = self.conn.execute(
+            "INSERT INTO transfer_checkpoints
+             (item_id, source_size, source_mtime_ms, bytes_copied, files_copied, tail_sha256, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(item_id) DO UPDATE SET
+               source_size = excluded.source_size,
+               source_mtime_ms = excluded.source_mtime_ms,
+               bytes_copied = excluded.bytes_copied,
+               files_copied = excluded.files_copied,
+               tail_sha256 = COALESCE(excluded.tail_sha256, transfer_checkpoints.tail_sha256),
+               updated_at = excluded.updated_at",
+            params![
+                self.item_id,
+                self.source_size as i64,
+                self.source_mtime_ms as i64,
+                bytes_copied as i64,
+                files_copied as i64,
+                tail_hex,
+                now_ms() as i64
+            ],
+        );
+        self.last_db_save = Instant::now();
+    }
+
+    fn is_file_completed(&self, rel_path: &str, size_bytes: u64, mtime_ms: u64) -> bool {
+        self.conn
+            .query_row(
+                "SELECT size_bytes, mtime_ms, completed FROM transfer_files
+                 WHERE item_id = ?1 AND rel_path = ?2",
+                params![self.item_id, rel_path],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+            )
+            .map(|(sz, mt, done)| done == 1 && sz as u64 == size_bytes && mt as u64 == mtime_ms)
+            .unwrap_or(false)
+    }
+
+    fn mark_file_completed(&self, rel_path: &str, size_bytes: u64, mtime_ms: u64) {
+        let _ = self.conn.execute(
+            "INSERT INTO transfer_files (item_id, rel_path, size_bytes, mtime_ms, completed)
+             VALUES (?1, ?2, ?3, ?4, 1)
+             ON CONFLICT(item_id, rel_path) DO UPDATE SET
+               size_bytes = excluded.size_bytes,
+               mtime_ms = excluded.mtime_ms,
+               completed = 1",
+            params![self.item_id, rel_path, size_bytes as i64, mtime_ms as i64],
+        );
+    }
+}
+
 struct CopyTracker<'a> {
     item_id: &'a str,
     op: &'a str,
@@ -665,11 +1070,13 @@ struct CopyTracker<'a> {
     total_files: u64,
     bytes_copied: u64,
     files_copied: u64,
+    resumed_from_bytes: u64,
     last_emit: Instant,
     last_speed_at: Instant,
     last_speed_bytes: u64,
     speed_bps: f64,
     cancel: &'a AtomicBool,
+    pause: &'a AtomicBool,
     on_progress: &'a mut dyn FnMut(ArchiveProgress),
 }
 
@@ -678,10 +1085,16 @@ impl<'a> CopyTracker<'a> {
         self.cancel.load(Ordering::Relaxed)
     }
 
+    fn is_paused(&self) -> bool {
+        self.pause.load(Ordering::Relaxed)
+    }
+
     fn check_cancel(&self) -> Result<(), String> {
+        let label = if self.op == "archive" { "Archive" } else { "Restore" };
         if self.is_cancelled() {
-            let label = if self.op == "archive" { "Archive" } else { "Restore" };
             Err(format!("{label} cancelled"))
+        } else if self.is_paused() {
+            Err(format!("{label} paused"))
         } else {
             Ok(())
         }
@@ -710,6 +1123,7 @@ impl<'a> CopyTracker<'a> {
                 files_copied: self.files_copied,
                 total_files: self.total_files,
                 bytes_per_sec: self.speed_bps.max(0.0).round() as u64,
+                resumed_from_bytes: self.resumed_from_bytes,
             });
             self.last_emit = Instant::now();
         }
@@ -717,19 +1131,154 @@ impl<'a> CopyTracker<'a> {
 }
 
 fn copy_file_streaming(src: &Path, dst: &Path, tracker: &mut CopyTracker<'_>) -> Result<(), String> {
+    copy_file_resumable(src, dst, "", tracker, None)
+}
+
+fn copy_file_resumable(
+    src: &Path,
+    dst: &Path,
+    rel_key: &str,
+    tracker: &mut CopyTracker<'_>,
+    mut resume_ctx: Option<&mut ResumeCtx<'_>>,
+) -> Result<(), String> {
     tracker.check_cancel()?;
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create destination folder {}: {e}", parent.display()))?;
     }
+
+    let src_meta = fs::metadata(src).map_err(|e| format!("Failed to stat {}: {e}", src.display()))?;
+    let src_len = src_meta.len();
+    let src_mtime = file_mtime_ms(&src_meta);
+
+    // Fast skip for already-verified completed files in a resumed folder archive.
+    if let Some(ctx) = resume_ctx.as_deref() {
+        if !ctx.is_single_file && !rel_key.is_empty() && ctx.is_file_completed(rel_key, src_len, src_mtime) {
+            if let Ok(dst_meta) = fs::metadata(dst) {
+                if dst_meta.len() == src_len {
+                    tracker.bytes_copied += src_len;
+                    tracker.resumed_from_bytes += src_len;
+                    tracker.last_speed_bytes = tracker.bytes_copied;
+                    tracker.last_speed_at = Instant::now();
+                    tracker.files_copied += 1;
+                    tracker.emit(true);
+                    return Ok(());
+                }
+            }
+        }
+    }
+
     let mut reader =
         File::open(src).map_err(|e| format!("Failed to open {}: {e}", src.display()))?;
-    let mut writer =
-        File::create(dst).map_err(|e| format!("Failed to create {}: {e}", dst.display()))?;
+
+    let mut resumed_offset: u64 = 0;
+    let mut writer: Option<File> = None;
+
+    if src_len > 0 && dst.exists() {
+        let can_try_resume = match resume_ctx.as_deref() {
+            Some(ctx) => {
+                if ctx.is_single_file {
+                    match &ctx.checkpoint {
+                        Some(cp) => cp.source_size == src_len && cp.source_mtime_ms == src_mtime,
+                        None => true, // Legacy 0.5.x partial file: still verify head+tail SHA-256!
+                    }
+                } else {
+                    true
+                }
+            }
+            None => false,
+        };
+
+        if can_try_resume {
+            if let Ok(mut existing) = OpenOptions::new().read(true).write(true).open(dst) {
+                let existing_len = existing.metadata().map(|m| m.len()).unwrap_or(0);
+                let stored_tail = resume_ctx.as_deref().and_then(|ctx| {
+                    if ctx.is_single_file {
+                        ctx.checkpoint
+                            .as_ref()
+                            .and_then(|cp| cp.tail_sha256.as_deref().map(|h| (cp.bytes_copied, h)))
+                    } else {
+                        None
+                    }
+                });
+                let verified = verify_partial_offset(
+                    &mut reader,
+                    src_len,
+                    &mut existing,
+                    existing_len,
+                    stored_tail,
+                )
+                .unwrap_or(false);
+
+                if verified {
+                    if existing_len == src_len {
+                        tracker.bytes_copied += src_len;
+                        tracker.resumed_from_bytes += src_len;
+                        tracker.last_speed_bytes = tracker.bytes_copied;
+                        tracker.last_speed_at = Instant::now();
+                        tracker.files_copied += 1;
+                        if let Some(ctx) = resume_ctx.as_deref_mut() {
+                            if !ctx.is_single_file && !rel_key.is_empty() {
+                                ctx.mark_file_completed(rel_key, src_len, src_mtime);
+                            }
+                            ctx.save_progress(tracker.bytes_copied, tracker.files_copied, None);
+                        }
+                        tracker.emit(true);
+                        return Ok(());
+                    }
+                    if reader.seek(SeekFrom::Start(existing_len)).is_ok()
+                        && existing.seek(SeekFrom::Start(existing_len)).is_ok()
+                    {
+                        resumed_offset = existing_len;
+                        tracker.bytes_copied += resumed_offset;
+                        tracker.resumed_from_bytes += resumed_offset;
+                        tracker.last_speed_bytes = tracker.bytes_copied;
+                        tracker.last_speed_at = Instant::now();
+                        tracker.emit(true);
+                        writer = Some(existing);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut writer = match writer {
+        Some(f) => f,
+        None => {
+            reader
+                .seek(SeekFrom::Start(0))
+                .map_err(|e| format!("Failed to rewind {}: {e}", src.display()))?;
+            File::create(dst).map_err(|e| format!("Failed to create {}: {e}", dst.display()))?
+        }
+    };
+
+    let mut file_pos = resumed_offset;
     let mut buf = vec![0u8; COPY_BUF_SIZE];
 
     loop {
-        tracker.check_cancel()?;
+        if let Err(err) = tracker.check_cancel() {
+            if tracker.is_paused() {
+                let _ = writer.sync_all();
+                if let Some(ctx) = resume_ctx.as_deref_mut() {
+                    let tail_hex = if ctx.is_single_file && file_pos > 0 {
+                        let tlen = file_pos.min(TAIL_HASH_SIZE);
+                        hash_file_slice(&mut writer, file_pos - tlen, tlen)
+                            .ok()
+                            .map(|h| sha256_hex(&h))
+                    } else {
+                        None
+                    };
+                    ctx.paused_tail_hex = tail_hex.clone();
+                    ctx.save_progress(
+                        tracker.bytes_copied,
+                        tracker.files_copied,
+                        tail_hex.as_deref(),
+                    );
+                }
+            }
+            return Err(err);
+        }
+
         let n = reader
             .read(&mut buf)
             .map_err(|e| format!("Read error on {}: {e}", src.display()))?;
@@ -739,36 +1288,65 @@ fn copy_file_streaming(src: &Path, dst: &Path, tracker: &mut CopyTracker<'_>) ->
         writer
             .write_all(&buf[..n])
             .map_err(|e| format!("Write error on {}: {e}", dst.display()))?;
+        file_pos += n as u64;
         tracker.bytes_copied += n as u64;
+        if let Some(ctx) = resume_ctx.as_deref_mut() {
+            if ctx.last_db_save.elapsed().as_millis() >= CHECKPOINT_INTERVAL_MS {
+                let _ = writer.flush();
+                ctx.save_progress(tracker.bytes_copied, tracker.files_copied, None);
+            }
+        }
         tracker.emit(false);
     }
+
     writer
         .sync_all()
         .map_err(|e| format!("Failed to flush {}: {e}", dst.display()))?;
     tracker.files_copied += 1;
+    if let Some(ctx) = resume_ctx.as_deref_mut() {
+        if !ctx.is_single_file && !rel_key.is_empty() {
+            ctx.mark_file_completed(rel_key, src_len, src_mtime);
+        }
+        ctx.save_progress(tracker.bytes_copied, tracker.files_copied, None);
+    }
     tracker.emit(false);
     Ok(())
 }
 
 fn copy_tree_streaming(src: &Path, dst: &Path, tracker: &mut CopyTracker<'_>) -> Result<(), String> {
+    copy_tree_resumable(src, dst, tracker, None)
+}
+
+fn copy_tree_resumable(
+    src: &Path,
+    dst: &Path,
+    tracker: &mut CopyTracker<'_>,
+    mut resume_ctx: Option<&mut ResumeCtx<'_>>,
+) -> Result<(), String> {
     tracker.check_cancel()?;
     let meta = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
     if !meta.is_dir() {
-        return copy_file_streaming(src, dst, tracker);
+        return copy_file_resumable(src, dst, "", tracker, resume_ctx);
     }
     fs::create_dir_all(dst)
         .map_err(|e| format!("Failed to create folder {}: {e}", dst.display()))?;
-    let mut stack = vec![(src.to_path_buf(), dst.to_path_buf())];
+    let mut stack = vec![(src.to_path_buf(), dst.to_path_buf(), String::new())];
 
-    while let Some((cur_src, cur_dst)) = stack.pop() {
+    while let Some((cur_src, cur_dst, cur_rel)) = stack.pop() {
         tracker.check_cancel()?;
         let entries = fs::read_dir(&cur_src)
             .map_err(|e| format!("Failed to read {}: {e}", cur_src.display()))?;
         for entry in entries {
             tracker.check_cancel()?;
             let entry = entry.map_err(|e| e.to_string())?;
+            let fname = entry.file_name();
             let sp = entry.path();
-            let dp = cur_dst.join(entry.file_name());
+            let dp = cur_dst.join(&fname);
+            let rel_key = if cur_rel.is_empty() {
+                fname.to_string_lossy().into_owned()
+            } else {
+                format!("{cur_rel}/{}", fname.to_string_lossy())
+            };
             let em = fs::symlink_metadata(&sp).map_err(|e| e.to_string())?;
             if em.file_type().is_symlink() {
                 continue;
@@ -776,9 +1354,9 @@ fn copy_tree_streaming(src: &Path, dst: &Path, tracker: &mut CopyTracker<'_>) ->
             if em.is_dir() {
                 fs::create_dir_all(&dp)
                     .map_err(|e| format!("Failed to create {}: {e}", dp.display()))?;
-                stack.push((sp, dp));
+                stack.push((sp, dp, rel_key));
             } else {
-                copy_file_streaming(&sp, &dp, tracker)?;
+                copy_file_resumable(&sp, &dp, &rel_key, tracker, resume_ctx.as_deref_mut())?;
             }
         }
     }
@@ -885,6 +1463,21 @@ pub fn archive_item<F>(
     source_path: &str,
     target_root_id: &str,
     cancel: &AtomicBool,
+    on_progress: F,
+) -> Result<ArchivedItem, String>
+where
+    F: FnMut(ArchiveProgress),
+{
+    let pause = AtomicBool::new(false);
+    archive_item_resumable(db_path, source_path, target_root_id, cancel, &pause, on_progress)
+}
+
+pub fn archive_item_resumable<F>(
+    db_path: &Path,
+    source_path: &str,
+    target_root_id: &str,
+    cancel: &AtomicBool,
+    pause: &AtomicBool,
     mut on_progress: F,
 ) -> Result<ArchivedItem, String>
 where
@@ -932,6 +1525,9 @@ where
     if cancel.load(Ordering::Relaxed) {
         return Err("Archive cancelled".into());
     }
+    if pause.load(Ordering::Relaxed) {
+        return Err("Archive paused".into());
+    }
 
     let (expected_bytes, expected_files, is_dir) = measure_tree(src)?;
     let item_type = if is_dir { "folder" } else { "file" };
@@ -958,42 +1554,261 @@ where
 
     let part_dest = part_sibling(&dest);
     let _ = remove_path_if_exists(&part_dest);
+
+    run_archive_transfer(
+        &conn,
+        ArchiveJob {
+            item_id,
+            source_path: source_path.to_string(),
+            target_root_id: target_root_id.to_string(),
+            target_label,
+            target_root,
+            rel,
+            item_type: item_type.to_string(),
+            expected_bytes,
+            expected_files,
+            is_dir,
+            archived_at,
+            checkpoint: None,
+        },
+        cancel,
+        pause,
+        &mut on_progress,
+    )
+}
+
+/// Resume an `interrupted` (or orphaned `in_progress`) archive transfer in place.
+/// Single files resume mid-file from the verified byte offset after checking tail-chunk
+/// (up to 4 MiB) + head-chunk (64 KiB) SHA-256 against the source. Folders skip completed
+/// verified files and mid-file resume any partial file.
+pub fn resume_archive_item<F>(
+    db_path: &Path,
+    item_id: &str,
+    cancel: &AtomicBool,
+    pause: &AtomicBool,
+    mut on_progress: F,
+) -> Result<ArchivedItem, String>
+where
+    F: FnMut(ArchiveProgress),
+{
+    let conn = open_db(db_path)?;
+    let (source_path, target_root_id, target_label, target_root, target_created_at, rel, archived_at, status_str): (
+        String,
+        String,
+        String,
+        String,
+        i64,
+        String,
+        i64,
+        String,
+    ) = conn
+        .query_row(
+            "SELECT i.source_path, i.target_root_id, t.label, t.root_path, t.created_at,
+                    i.target_relative_path, i.archived_at, i.status
+             FROM archived_items i
+             JOIN archive_targets t ON t.id = i.target_root_id
+             WHERE i.id = ?1",
+            params![item_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            },
+        )
+        .map_err(|_| "Archived item not found".to_string())?;
+
+    if status_str != ArchiveStatus::Interrupted.as_str()
+        && status_str != ArchiveStatus::InProgress.as_str()
+    {
+        return Err("Only interrupted transfers can be resumed".into());
+    }
+
+    let src = Path::new(&source_path);
+    if !src.exists() {
+        return Err(format!("Source path no longer exists: {source_path}"));
+    }
+
+    if !is_target_online(&target_root) {
+        return Err(format!(
+            "Archive target '{target_label}' ({target_root}) is currently offline or unreachable"
+        ));
+    }
+
+    ensure_target_namespace(
+        &target_root_id,
+        &target_label,
+        &target_root,
+        target_created_at as u64,
+    )?;
+
+    let dest = join_target_path(&target_root, &rel);
+    if dest.exists() {
+        return Err(format!(
+            "Archive destination already exists: {}",
+            dest.display()
+        ));
+    }
+
+    let checkpoint: Option<StoredCheckpoint> = conn
+        .query_row(
+            "SELECT source_size, source_mtime_ms, bytes_copied, tail_sha256
+             FROM transfer_checkpoints WHERE item_id = ?1",
+            params![item_id],
+            |r| {
+                Ok(StoredCheckpoint {
+                    source_size: r.get::<_, i64>(0)?.max(0) as u64,
+                    source_mtime_ms: r.get::<_, i64>(1)?.max(0) as u64,
+                    bytes_copied: r.get::<_, i64>(2)?.max(0) as u64,
+                    tail_sha256: r.get(3)?,
+                })
+            },
+        )
+        .ok();
+
+    let (expected_bytes, expected_files, is_dir) = measure_tree(src)?;
+    let item_type = if is_dir { "folder" } else { "file" };
+
+    conn.execute(
+        "UPDATE archived_items SET size_bytes = ?1, file_count = ?2, status = ?3 WHERE id = ?4",
+        params![
+            expected_bytes as i64,
+            expected_files as i64,
+            ArchiveStatus::InProgress.as_str(),
+            item_id
+        ],
+    )
+    .map_err(|e| format!("Failed to mark transfer in progress: {e}"))?;
+
+    run_archive_transfer(
+        &conn,
+        ArchiveJob {
+            item_id: item_id.to_string(),
+            source_path,
+            target_root_id,
+            target_label,
+            target_root,
+            rel,
+            item_type: item_type.to_string(),
+            expected_bytes,
+            expected_files,
+            is_dir,
+            archived_at: archived_at.max(0) as u64,
+            checkpoint,
+        },
+        cancel,
+        pause,
+        &mut on_progress,
+    )
+}
+
+struct ArchiveJob {
+    item_id: String,
+    source_path: String,
+    target_root_id: String,
+    target_label: String,
+    target_root: String,
+    rel: String,
+    item_type: String,
+    expected_bytes: u64,
+    expected_files: u64,
+    is_dir: bool,
+    archived_at: u64,
+    checkpoint: Option<StoredCheckpoint>,
+}
+
+fn run_archive_transfer(
+    conn: &Connection,
+    job: ArchiveJob,
+    cancel: &AtomicBool,
+    pause: &AtomicBool,
+    on_progress: &mut dyn FnMut(ArchiveProgress),
+) -> Result<ArchivedItem, String> {
+    let src = Path::new(&job.source_path);
+    let dest = join_target_path(&job.target_root, &job.rel);
+    let part_dest = part_sibling(&dest);
+
     if let Some(parent) = dest.parent() {
         if let Err(e) = fs::create_dir_all(parent) {
-            let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id]);
+            let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![job.item_id]);
             return Err(format!("Failed to create target subfolder: {e}"));
         }
     }
 
+    let source_mtime_ms = fs::metadata(src).map(|m| file_mtime_ms(&m)).unwrap_or(0);
+    let mut resume_ctx = ResumeCtx {
+        conn,
+        item_id: &job.item_id,
+        is_single_file: !job.is_dir,
+        source_size: job.expected_bytes,
+        source_mtime_ms,
+        checkpoint: job.checkpoint,
+        last_db_save: Instant::now(),
+        paused_tail_hex: None,
+    };
+
     let now = Instant::now();
     let mut tracker = CopyTracker {
-        item_id: &item_id,
+        item_id: &job.item_id,
         op: "archive",
-        item_path: source_path,
-        total_bytes: expected_bytes,
-        total_files: expected_files,
+        item_path: &job.source_path,
+        total_bytes: job.expected_bytes,
+        total_files: job.expected_files,
         bytes_copied: 0,
         files_copied: 0,
+        resumed_from_bytes: 0,
         last_emit: now,
         last_speed_at: now,
         last_speed_bytes: 0,
         speed_bps: 0.0,
         cancel,
-        on_progress: &mut on_progress,
+        pause,
+        on_progress,
     };
     tracker.emit(true);
 
-    if let Err(err) = copy_tree_streaming(src, &part_dest, &mut tracker) {
-        let _ = remove_path_if_exists(&part_dest);
-        prune_empty_archive_parents(&dest, &target_root);
-        let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id]);
+    if let Err(err) = copy_tree_resumable(src, &part_dest, &mut tracker, Some(&mut resume_ctx)) {
+        if tracker.is_cancelled() {
+            let _ = remove_path_if_exists(&part_dest);
+            prune_empty_archive_parents(&dest, &job.target_root);
+            let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![job.item_id]);
+        } else if tracker.is_paused() || tracker.bytes_copied > 0 {
+            // Preserve .spacelens_part and checkpoint so the user can resume seamlessly.
+            let tail_hex = resume_ctx.paused_tail_hex.clone();
+            resume_ctx.save_progress(
+                tracker.bytes_copied,
+                tracker.files_copied,
+                tail_hex.as_deref(),
+            );
+            let _ = conn.execute(
+                "UPDATE archived_items SET status = ?1 WHERE id = ?2",
+                params![ArchiveStatus::Interrupted.as_str(), job.item_id],
+            );
+        } else {
+            let _ = remove_path_if_exists(&part_dest);
+            prune_empty_archive_parents(&dest, &job.target_root);
+            let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![job.item_id]);
+        }
         return Err(err);
     }
 
     if let Err(err) = tracker.check_cancel() {
-        let _ = remove_path_if_exists(&part_dest);
-        prune_empty_archive_parents(&dest, &target_root);
-        let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id]);
+        if tracker.is_cancelled() {
+            let _ = remove_path_if_exists(&part_dest);
+            prune_empty_archive_parents(&dest, &job.target_root);
+            let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![job.item_id]);
+        } else {
+            let _ = conn.execute(
+                "UPDATE archived_items SET status = ?1 WHERE id = ?2",
+                params![ArchiveStatus::Interrupted.as_str(), job.item_id],
+            );
+        }
         return Err(err);
     }
 
@@ -1001,25 +1816,26 @@ where
         Ok(v) => v,
         Err(err) => {
             let _ = remove_path_if_exists(&part_dest);
-            prune_empty_archive_parents(&dest, &target_root);
-            let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id]);
+            prune_empty_archive_parents(&dest, &job.target_root);
+            let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![job.item_id]);
             return Err(err);
         }
     };
 
-    if copied_files != expected_files || copied_bytes != expected_bytes {
+    if copied_files != job.expected_files || copied_bytes != job.expected_bytes {
         let _ = remove_path_if_exists(&part_dest);
-        prune_empty_archive_parents(&dest, &target_root);
-        let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id]);
+        prune_empty_archive_parents(&dest, &job.target_root);
+        let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![job.item_id]);
         return Err(format!(
-            "Archive verification failed (expected {expected_files} files / {expected_bytes} bytes, got {copied_files} files / {copied_bytes} bytes). Source was left untouched."
+            "Archive verification failed (expected {} files / {} bytes, got {copied_files} files / {copied_bytes} bytes). Source was left untouched.",
+            job.expected_files, job.expected_bytes
         ));
     }
 
     if let Err(e) = fs::rename(&part_dest, &dest) {
         let _ = remove_path_if_exists(&part_dest);
-        prune_empty_archive_parents(&dest, &target_root);
-        let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id]);
+        prune_empty_archive_parents(&dest, &job.target_root);
+        let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![job.item_id]);
         return Err(format!(
             "Failed to finalize archive rename ({}): {e}. Source was left untouched.",
             dest.display()
@@ -1028,12 +1844,20 @@ where
 
     tracker.emit(true);
 
-    // Commit DB record as healthy before removing source so a source-lock never loses tracking.
+    // Commit DB record as healthy & clear checkpoint manifest before removing source.
     conn.execute(
         "UPDATE archived_items SET status = ?1 WHERE id = ?2",
-        params![ArchiveStatus::Healthy.as_str(), item_id],
+        params![ArchiveStatus::Healthy.as_str(), job.item_id],
     )
     .map_err(|e| format!("Failed to update archive status: {e}"))?;
+    let _ = conn.execute(
+        "DELETE FROM transfer_checkpoints WHERE item_id = ?1",
+        params![job.item_id],
+    );
+    let _ = conn.execute(
+        "DELETE FROM transfer_files WHERE item_id = ?1",
+        params![job.item_id],
+    );
 
     if let Err(err) = remove_path_if_exists(src) {
         return Err(format!(
@@ -1043,18 +1867,19 @@ where
     }
 
     Ok(ArchivedItem {
-        id: item_id,
-        source_path: source_path.to_string(),
-        target_root_id: target_root_id.to_string(),
-        target_label,
-        target_root_path: target_root,
-        target_relative_path: rel,
+        id: job.item_id,
+        source_path: job.source_path,
+        target_root_id: job.target_root_id,
+        target_label: job.target_label,
+        target_root_path: job.target_root,
+        target_relative_path: job.rel,
         target_full_path: dest.to_string_lossy().into_owned(),
-        item_type: item_type.to_string(),
-        size_bytes: expected_bytes,
-        file_count: expected_files,
-        archived_at,
+        item_type: job.item_type,
+        size_bytes: job.expected_bytes,
+        file_count: job.expected_files,
+        archived_at: job.archived_at,
         status: ArchiveStatus::Healthy,
+        bytes_copied: None,
     })
 }
 
@@ -1137,6 +1962,7 @@ where
 
     let (expected_bytes, expected_files, _) = measure_tree(&archive_src)?;
     let now = Instant::now();
+    let no_pause = AtomicBool::new(false);
     let mut tracker = CopyTracker {
         item_id,
         op: "restore",
@@ -1145,11 +1971,13 @@ where
         total_files: expected_files,
         bytes_copied: 0,
         files_copied: 0,
+        resumed_from_bytes: 0,
         last_emit: now,
         last_speed_at: now,
         last_speed_bytes: 0,
         speed_bps: 0.0,
         cancel,
+        pause: &no_pause,
         on_progress: &mut on_progress,
     };
     tracker.emit(true);
@@ -1431,6 +2259,351 @@ mod tests {
         assert!(ns_dir.join(ARCHIVE_README_FILE).is_file());
         assert!(ns_dir.join(ARCHIVE_MARKER_FILE).is_file());
         assert!(list_archived_items(&db).unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn sha256_matches_nist_vectors() {
+        let mut h = Sha256::new();
+        h.update(b"");
+        assert_eq!(
+            sha256_hex(&h.finalize()),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+
+        let mut h = Sha256::new();
+        h.update(b"abc");
+        assert_eq!(
+            sha256_hex(&h.finalize()),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+
+        let mut h = Sha256::new();
+        h.update(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+        assert_eq!(
+            sha256_hex(&h.finalize()),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    fn make_pattern_bytes(len: usize) -> Vec<u8> {
+        let mut out = vec![0u8; len];
+        let mut x: u32 = 0x1234_5678;
+        for b in &mut out {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            *b = (x >> 24) as u8;
+        }
+        out
+    }
+
+    #[test]
+    fn pauses_and_resumes_large_single_file_from_verified_tail_offset() {
+        let ws = temp_workspace("resume_single");
+        let db = ws.join("spacelens.db");
+        let root = ws.join("nas_root");
+        let src_file = ws.join("huge_image.bin");
+        fs::create_dir_all(&root).unwrap();
+        let data = make_pattern_bytes(6 * 1024 * 1024 + 123);
+        fs::write(&src_file, &data).unwrap();
+        let src_meta = fs::metadata(&src_file).unwrap();
+        let src_mtime = file_mtime_ms(&src_meta);
+
+        let tgt = add_target(&db, "NAS", &root.to_string_lossy()).unwrap();
+        let rel = format!(
+            "{ARCHIVE_NAMESPACE_DIR}/{}",
+            mirror_relative_path(&src_file.to_string_lossy()).unwrap()
+        );
+        let dest = join_target_path(&root.to_string_lossy(), &rel);
+        let part_path = part_sibling(&dest);
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+
+        // Simulate an interrupted 5 MiB transfer with a stored 4 MiB tail SHA-256 checkpoint.
+        let saved_bytes: usize = 5 * 1024 * 1024;
+        fs::write(&part_path, &data[..saved_bytes]).unwrap();
+        let mut h = Sha256::new();
+        h.update(&data[saved_bytes - (TAIL_HASH_SIZE as usize)..saved_bytes]);
+        let tail_hex = sha256_hex(&h.finalize());
+
+        let item_id = "arc_resume_test";
+        let conn = open_db(&db).unwrap();
+        conn.execute(
+            "INSERT INTO archived_items
+             (id, source_path, target_root_id, target_relative_path, item_type, size_bytes, file_count, archived_at, status)
+             VALUES (?1, ?2, ?3, ?4, 'file', ?5, 1, 1000, 'interrupted')",
+            params![item_id, src_file.to_string_lossy().as_ref(), tgt.id, rel, data.len() as i64],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO transfer_checkpoints
+             (item_id, source_size, source_mtime_ms, bytes_copied, files_copied, tail_sha256, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, 1000)",
+            params![item_id, data.len() as i64, src_mtime as i64, saved_bytes as i64, tail_hex],
+        )
+        .unwrap();
+        drop(conn);
+
+        let paused_item = list_archived_items(&db).unwrap().pop().unwrap();
+        assert_eq!(paused_item.status, ArchiveStatus::Interrupted);
+        assert_eq!(paused_item.bytes_copied, Some(saved_bytes as u64));
+
+        // Resume must verify head+tail SHA-256 and jump straight to `saved_bytes`.
+        let cancel = AtomicBool::new(false);
+        let pause = AtomicBool::new(false);
+        let mut saw_resumed_offset = 0u64;
+        let completed = resume_archive_item(&db, item_id, &cancel, &pause, |p| {
+            if p.resumed_from_bytes > saw_resumed_offset {
+                saw_resumed_offset = p.resumed_from_bytes;
+            }
+        })
+        .unwrap();
+
+        assert_eq!(
+            saw_resumed_offset, saved_bytes as u64,
+            "must resume from exact verified offset"
+        );
+        assert_eq!(completed.status, ArchiveStatus::Healthy);
+        assert_eq!(completed.bytes_copied, None, "checkpoint cleared on commit");
+        assert!(!src_file.exists(), "source removed after verified commit");
+        assert_eq!(fs::read(&completed.target_full_path).unwrap(), data);
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn rejects_corrupted_tail_or_head_and_restarts_cleanly() {
+        for corrupt_pos in [12usize, (5 * 1024 * 1024) - 32] {
+            let ws = temp_workspace(&format!("corrupt_{corrupt_pos}"));
+            let db = ws.join("spacelens.db");
+            let root = ws.join("nas_root");
+            let src_file = ws.join("model.safetensors");
+            fs::create_dir_all(&root).unwrap();
+            let data = make_pattern_bytes(6 * 1024 * 1024);
+            fs::write(&src_file, &data).unwrap();
+            let src_meta = fs::metadata(&src_file).unwrap();
+            let src_mtime = file_mtime_ms(&src_meta);
+
+            let tgt = add_target(&db, "NAS", &root.to_string_lossy()).unwrap();
+            let rel = format!(
+                "{ARCHIVE_NAMESPACE_DIR}/{}",
+                mirror_relative_path(&src_file.to_string_lossy()).unwrap()
+            );
+            let dest = join_target_path(&root.to_string_lossy(), &rel);
+            let part_path = part_sibling(&dest);
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+
+            let saved_bytes: usize = 5 * 1024 * 1024;
+            let mut partial = data[..saved_bytes].to_vec();
+            let mut h = Sha256::new();
+            h.update(&partial[saved_bytes - (TAIL_HASH_SIZE as usize)..saved_bytes]);
+            let orig_tail_hex = sha256_hex(&h.finalize());
+            // Flip a byte either in the head 64 KiB or tail 4 MiB.
+            partial[corrupt_pos] ^= 0xFF;
+            fs::write(&part_path, &partial).unwrap();
+
+            let item_id = "arc_corrupt_test";
+            let conn = open_db(&db).unwrap();
+            conn.execute(
+                "INSERT INTO archived_items
+                 (id, source_path, target_root_id, target_relative_path, item_type, size_bytes, file_count, archived_at, status)
+                 VALUES (?1, ?2, ?3, ?4, 'file', ?5, 1, 1000, 'interrupted')",
+                params![item_id, src_file.to_string_lossy().as_ref(), tgt.id, rel, data.len() as i64],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO transfer_checkpoints
+                 (item_id, source_size, source_mtime_ms, bytes_copied, files_copied, tail_sha256, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, 0, ?5, 1000)",
+                params![item_id, data.len() as i64, src_mtime as i64, saved_bytes as i64, orig_tail_hex],
+            )
+            .unwrap();
+            drop(conn);
+
+            let cancel = AtomicBool::new(false);
+            let pause = AtomicBool::new(false);
+            let mut max_resumed = 0u64;
+            let completed = resume_archive_item(&db, item_id, &cancel, &pause, |p| {
+                max_resumed = max_resumed.max(p.resumed_from_bytes);
+            })
+            .unwrap();
+
+            assert_eq!(max_resumed, 0, "corruption at byte {corrupt_pos} must force full restart");
+            assert_eq!(fs::read(&completed.target_full_path).unwrap(), data);
+
+            let _ = fs::remove_dir_all(&ws);
+        }
+    }
+
+    #[test]
+    fn restarts_when_source_file_changed_after_pause() {
+        let ws = temp_workspace("src_mutated");
+        let db = ws.join("spacelens.db");
+        let root = ws.join("nas_root");
+        let src_file = ws.join("changing.bin");
+        fs::create_dir_all(&root).unwrap();
+        let data = make_pattern_bytes(6 * 1024 * 1024);
+        fs::write(&src_file, &data).unwrap();
+
+        let tgt = add_target(&db, "NAS", &root.to_string_lossy()).unwrap();
+        let rel = format!(
+            "{ARCHIVE_NAMESPACE_DIR}/{}",
+            mirror_relative_path(&src_file.to_string_lossy()).unwrap()
+        );
+        let dest = join_target_path(&root.to_string_lossy(), &rel);
+        let part_path = part_sibling(&dest);
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+
+        let saved_bytes: usize = 5 * 1024 * 1024;
+        fs::write(&part_path, &data[..saved_bytes]).unwrap();
+
+        // Store a stale mtime so source appears modified since pause.
+        let item_id = "arc_stale_src";
+        let conn = open_db(&db).unwrap();
+        conn.execute(
+            "INSERT INTO archived_items
+             (id, source_path, target_root_id, target_relative_path, item_type, size_bytes, file_count, archived_at, status)
+             VALUES (?1, ?2, ?3, ?4, 'file', ?5, 1, 1000, 'interrupted')",
+            params![item_id, src_file.to_string_lossy().as_ref(), tgt.id, rel, data.len() as i64],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO transfer_checkpoints
+             (item_id, source_size, source_mtime_ms, bytes_copied, files_copied, tail_sha256, updated_at)
+             VALUES (?1, ?2, 42, ?3, 0, NULL, 1000)",
+            params![item_id, data.len() as i64, saved_bytes as i64],
+        )
+        .unwrap();
+        drop(conn);
+
+        let cancel = AtomicBool::new(false);
+        let pause = AtomicBool::new(false);
+        let mut max_resumed = 0u64;
+        let completed = resume_archive_item(&db, item_id, &cancel, &pause, |p| {
+            max_resumed = max_resumed.max(p.resumed_from_bytes);
+        })
+        .unwrap();
+
+        assert_eq!(max_resumed, 0, "mutated source mtime must disable stale resume");
+        assert_eq!(fs::read(&completed.target_full_path).unwrap(), data);
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn migrates_legacy_db_and_discards_interrupted_archive_cleanly() {
+        let ws = temp_workspace("legacy_migrate");
+        let db = ws.join("spacelens.db");
+        let root = ws.join("nas_root");
+        let src_file = ws.join("dump.iso");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&src_file, b"payload-bytes").unwrap();
+
+        // Create pre-0.6.0 schema without 'interrupted' in CHECK constraint.
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE archive_targets (
+                     id TEXT PRIMARY KEY,
+                     label TEXT NOT NULL,
+                     root_path TEXT NOT NULL,
+                     created_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE archived_items (
+                     id TEXT PRIMARY KEY,
+                     source_path TEXT NOT NULL,
+                     target_root_id TEXT NOT NULL,
+                     target_relative_path TEXT NOT NULL,
+                     item_type TEXT NOT NULL CHECK(item_type IN ('file','folder')),
+                     size_bytes INTEGER NOT NULL,
+                     file_count INTEGER NOT NULL,
+                     archived_at INTEGER NOT NULL,
+                     status TEXT NOT NULL CHECK(status IN ('healthy','offline_root','missing','in_progress')),
+                     FOREIGN KEY (target_root_id) REFERENCES archive_targets(id) ON DELETE CASCADE
+                 );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO archive_targets (id, label, root_path, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params!["tgt_1", "NAS", root.to_string_lossy().as_ref(), 1000i64],
+            )
+            .unwrap();
+            let rel = format!("spacelens/{}", mirror_relative_path(&src_file.to_string_lossy()).unwrap());
+            let dest = join_target_path(&root.to_string_lossy(), &rel);
+            let part = part_sibling(&dest);
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            fs::write(&part, b"pay").unwrap();
+            conn.execute(
+                "INSERT INTO archived_items
+                 (id, source_path, target_root_id, target_relative_path, item_type, size_bytes, file_count, archived_at, status)
+                 VALUES (?1, ?2, ?3, ?4, 'file', 13, 1, 1000, 'in_progress')",
+                params!["arc_old", src_file.to_string_lossy().as_ref(), "tgt_1", rel],
+            )
+            .unwrap();
+        }
+
+        // Open migrates schema; startup recovery flips orphaned in_progress -> interrupted.
+        let recovered = recover_interrupted_transfers(&db).unwrap();
+        assert_eq!(recovered, 1);
+        let items = list_archived_items(&db).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].status, ArchiveStatus::Interrupted);
+
+        // Discarding removes .spacelens_part, prunes empty scaffold dirs, leaves source intact.
+        let part_path = part_sibling(Path::new(&items[0].target_full_path));
+        discard_interrupted_archive(&db, &items[0].id).unwrap();
+        assert!(!part_path.exists());
+        assert!(src_file.exists());
+        assert!(list_archived_items(&db).unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn resumes_folder_skipping_completed_files() {
+        let ws = temp_workspace("resume_folder");
+        let db = ws.join("spacelens.db");
+        let root = ws.join("nas_root");
+        let src_dir = ws.join("Bundle");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&src_dir).unwrap();
+        let data_a = make_pattern_bytes(2 * 1024 * 1024);
+        let data_b = make_pattern_bytes(2 * 1024 * 1024 + 55);
+        fs::write(src_dir.join("a.bin"), &data_a).unwrap();
+        fs::write(src_dir.join("b.bin"), &data_b).unwrap();
+
+        let tgt = add_target(&db, "NAS", &root.to_string_lossy()).unwrap();
+        let cancel = AtomicBool::new(false);
+        let pause = AtomicBool::new(false);
+        let err = archive_item_resumable(
+            &db,
+            &src_dir.to_string_lossy(),
+            &tgt.id,
+            &cancel,
+            &pause,
+            |p| {
+                if p.files_copied >= 1 {
+                    pause.store(true, Ordering::Relaxed);
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, "Archive paused");
+
+        let paused = list_archived_items(&db).unwrap().pop().unwrap();
+        assert_eq!(paused.status, ArchiveStatus::Interrupted);
+
+        let pause2 = AtomicBool::new(false);
+        let mut max_resumed = 0u64;
+        let done = resume_archive_item(&db, &paused.id, &cancel, &pause2, |p| {
+            max_resumed = max_resumed.max(p.resumed_from_bytes);
+        })
+        .unwrap();
+
+        assert!(max_resumed >= 2 * 1024 * 1024, "should skip already-completed file");
+        assert_eq!(done.status, ArchiveStatus::Healthy);
+        assert!(!src_dir.exists());
+        assert_eq!(fs::read(Path::new(&done.target_full_path).join("a.bin")).unwrap(), data_a);
+        assert_eq!(fs::read(Path::new(&done.target_full_path).join("b.bin")).unwrap(), data_b);
 
         let _ = fs::remove_dir_all(&ws);
     }

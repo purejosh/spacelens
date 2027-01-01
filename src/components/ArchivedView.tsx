@@ -6,6 +6,8 @@ import {
   Copy,
   File as FileIcon,
   Folder,
+  Pause,
+  Play,
   RefreshCw,
   RotateCcw,
   Settings,
@@ -26,6 +28,9 @@ interface ArchivedViewProps {
   onOpenTransfers: () => void;
   onRestore: (item: ArchivedItem) => void;
   onDeleteArchive: (item: ArchivedItem) => void;
+  onPauseTransfer: (item: ArchivedItem) => void;
+  onResumeTransfer: (item: ArchivedItem) => void;
+  onDiscardInterrupted: (item: ArchivedItem) => void;
   onCancelTransfer: (item: ArchivedItem) => void;
   onBreakAssociation: (item: ArchivedItem) => void;
   onCopyPath: (path: string) => void;
@@ -41,6 +46,8 @@ function statusMeta(status: ArchiveStatus): { label: string; className: string }
       return { label: 'Missing', className: 'status-pill missing' };
     case 'in_progress':
       return { label: 'Transferring…', className: 'status-pill progress' };
+    case 'interrupted':
+      return { label: 'Interrupted', className: 'status-pill interrupted' };
   }
 }
 
@@ -54,6 +61,9 @@ export function ArchivedView({
   onOpenTransfers,
   onRestore,
   onDeleteArchive,
+  onPauseTransfer,
+  onResumeTransfer,
+  onDiscardInterrupted,
   onCancelTransfer,
   onBreakAssociation,
   onCopyPath,
@@ -92,16 +102,23 @@ export function ArchivedView({
   function renderRow(item: ArchivedItem) {
     const meta = statusMeta(item.status);
     const prog = item.status === 'in_progress' ? getItemProgress(item) : undefined;
+    const isTransferring = item.status === 'in_progress';
+    const isInterrupted = item.status === 'interrupted';
     const pct =
       prog && prog.totalBytes > 0
         ? Math.min(100, Math.round((prog.bytesCopied / prog.totalBytes) * 100))
-        : null;
+        : isInterrupted && item.bytesCopied && item.sizeBytes > 0
+          ? Math.min(99, Math.round((item.bytesCopied / item.sizeBytes) * 100))
+          : null;
     const basename = item.sourcePath.split(/[\\/]/).filter(Boolean).pop() ?? item.sourcePath;
-    const isTransferring = item.status === 'in_progress';
+    const rowTitle =
+      isInterrupted && item.bytesCopied && item.sizeBytes > 0
+        ? `${pct ?? 0}% transferred (${formatBytes(item.bytesCopied)} / ${formatBytes(item.sizeBytes)}) — click Resume to continue`
+        : undefined;
     return (
       <div
         key={item.id}
-        className={`archive-row ${isTransferring ? 'transferring' : ''}`}
+        className={`archive-row ${isTransferring || isInterrupted ? 'transferring' : ''}`}
         role="row"
         onContextMenu={(e) => {
           e.preventDefault();
@@ -147,13 +164,28 @@ export function ArchivedView({
                 Cancel
               </button>
             </>
+          ) : isInterrupted ? (
+            <>
+              <span className={meta.className} title={rowTitle}>
+                Interrupted
+              </span>
+              <button
+                type="button"
+                className="archive-resume-inline"
+                title={rowTitle ?? 'Resume transfer from verified offset'}
+                onClick={() => onResumeTransfer(item)}
+              >
+                <Play size={9.5} style={{ marginRight: 2, verticalAlign: '-0.5px' }} />
+                Resume
+              </button>
+            </>
           ) : (
             <span className={meta.className}>{meta.label}</span>
           )}
         </div>
-        {isTransferring && (
+        {(isTransferring || (isInterrupted && pct !== null && pct > 0)) && (
           <div
-            className="archive-row-progress"
+            className={`archive-row-progress ${isInterrupted ? 'interrupted' : ''}`}
             style={{ width: `${Math.max(3, pct ?? 4)}%` }}
             aria-hidden="true"
           />
@@ -276,7 +308,8 @@ export function ArchivedView({
             disabled={
               menu.item.status === 'offline_root' ||
               menu.item.status === 'missing' ||
-              menu.item.status === 'in_progress'
+              menu.item.status === 'in_progress' ||
+              menu.item.status === 'interrupted'
             }
             onClick={() => {
               const target = menu.item;
@@ -305,19 +338,65 @@ export function ArchivedView({
           )}
 
           {menu.item.status === 'in_progress' && (
-            <button
-              id="archive-menu-cancel"
-              className="menu-item danger"
-              role="menuitem"
-              onClick={() => {
-                const target = menu.item;
-                setMenu(null);
-                onCancelTransfer(target);
-              }}
-            >
-              <X size={14} />
-              Cancel Transfer
-            </button>
+            <>
+              <button
+                id="archive-menu-pause"
+                className="menu-item"
+                role="menuitem"
+                onClick={() => {
+                  const target = menu.item;
+                  setMenu(null);
+                  onPauseTransfer(target);
+                }}
+              >
+                <Pause size={14} />
+                Pause Transfer
+              </button>
+              <button
+                id="archive-menu-cancel"
+                className="menu-item danger"
+                role="menuitem"
+                onClick={() => {
+                  const target = menu.item;
+                  setMenu(null);
+                  onCancelTransfer(target);
+                }}
+              >
+                <X size={14} />
+                Cancel Transfer
+              </button>
+            </>
+          )}
+
+          {menu.item.status === 'interrupted' && (
+            <>
+              <button
+                id="archive-menu-resume"
+                className="menu-item"
+                role="menuitem"
+                onClick={() => {
+                  const target = menu.item;
+                  setMenu(null);
+                  onResumeTransfer(target);
+                }}
+              >
+                <Play size={14} />
+                Resume Transfer
+              </button>
+              <button
+                id="archive-menu-discard"
+                className="menu-item danger"
+                role="menuitem"
+                onClick={() => {
+                  const target = menu.item;
+                  setMenu(null);
+                  onDiscardInterrupted(target);
+                }}
+              >
+                <Trash2 size={14} />
+                Cancel &amp; Clean Up
+              </button>
+            </>
           )}
 
           {menu.item.status === 'missing' && (

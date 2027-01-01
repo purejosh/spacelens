@@ -15,9 +15,23 @@ struct ScanState {
     active_cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
 
+struct TransferControl {
+    cancel: AtomicBool,
+    pause: AtomicBool,
+}
+
+impl TransferControl {
+    fn new() -> Self {
+        Self {
+            cancel: AtomicBool::new(false),
+            pause: AtomicBool::new(false),
+        }
+    }
+}
+
 struct ArchiveState {
     db_path: PathBuf,
-    active_transfers: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    active_transfers: Arc<Mutex<HashMap<String, Arc<TransferControl>>>>,
 }
 
 #[tauri::command]
@@ -181,9 +195,16 @@ async fn list_archived_items(state: State<'_, ArchiveState>) -> Result<Vec<Archi
 #[tauri::command]
 async fn refresh_archive_health(state: State<'_, ArchiveState>) -> Result<Vec<ArchivedItem>, String> {
     let db = state.db_path.clone();
-    tauri::async_runtime::spawn_blocking(move || archive::refresh_archive_health(&db))
-        .await
-        .map_err(|e| e.to_string())?
+    let active_ids: Vec<String> = state
+        .active_transfers
+        .lock()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        archive::refresh_archive_health_with_active(&db, &active_ids)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -194,31 +215,32 @@ async fn archive_item(
     target_root_id: String,
 ) -> Result<ArchivedItem, String> {
     let db = state.db_path.clone();
-    let cancel = Arc::new(AtomicBool::new(false));
+    let ctrl = Arc::new(TransferControl::new());
     let registered_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     if let Ok(mut map) = state.active_transfers.lock() {
-        map.insert(source_path.clone(), Arc::clone(&cancel));
+        map.insert(source_path.clone(), Arc::clone(&ctrl));
     }
 
-    let cancel_worker = Arc::clone(&cancel);
+    let ctrl_worker = Arc::clone(&ctrl);
     let transfers_ref = Arc::clone(&state.active_transfers);
     let reg_id_worker = Arc::clone(&registered_id);
     let app_emit = app.clone();
     let src_for_worker = source_path.clone();
 
     let result = tauri::async_runtime::spawn_blocking(move || {
-        archive::archive_item(
+        archive::archive_item_resumable(
             &db,
             &src_for_worker,
             &target_root_id,
-            &cancel_worker,
+            &ctrl_worker.cancel,
+            &ctrl_worker.pause,
             |progress: ArchiveProgress| {
                 if let Ok(mut id_guard) = reg_id_worker.lock() {
                     if id_guard.is_none() {
                         *id_guard = Some(progress.item_id.clone());
                         if let Ok(mut map) = transfers_ref.lock() {
-                            map.insert(progress.item_id.clone(), Arc::clone(&cancel_worker));
+                            map.insert(progress.item_id.clone(), Arc::clone(&ctrl_worker));
                         }
                     }
                 }
@@ -230,15 +252,53 @@ async fn archive_item(
     .map_err(|e| e.to_string())?;
 
     if let Ok(mut map) = state.active_transfers.lock() {
-        if map.get(&source_path).is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+        if map.get(&source_path).is_some_and(|c| Arc::ptr_eq(c, &ctrl)) {
             map.remove(&source_path);
         }
         if let Ok(guard) = registered_id.lock() {
             if let Some(id) = guard.as_ref() {
-                if map.get(id).is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+                if map.get(id).is_some_and(|c| Arc::ptr_eq(c, &ctrl)) {
                     map.remove(id);
                 }
             }
+        }
+    }
+
+    result
+}
+
+#[tauri::command]
+async fn resume_archive_item(
+    app: AppHandle,
+    state: State<'_, ArchiveState>,
+    item_id: String,
+) -> Result<ArchivedItem, String> {
+    let db = state.db_path.clone();
+    let ctrl = Arc::new(TransferControl::new());
+    if let Ok(mut map) = state.active_transfers.lock() {
+        map.insert(item_id.clone(), Arc::clone(&ctrl));
+    }
+
+    let ctrl_worker = Arc::clone(&ctrl);
+    let item_id_worker = item_id.clone();
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        archive::resume_archive_item(
+            &db,
+            &item_id_worker,
+            &ctrl_worker.cancel,
+            &ctrl_worker.pause,
+            |progress: ArchiveProgress| {
+                let _ = app.emit("archive-progress", &progress);
+            },
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Ok(mut map) = state.active_transfers.lock() {
+        if map.get(&item_id).is_some_and(|c| Arc::ptr_eq(c, &ctrl)) {
+            map.remove(&item_id);
         }
     }
 
@@ -254,12 +314,12 @@ async fn restore_item(
     custom_dest_dir: Option<String>,
 ) -> Result<RestoreResponse, String> {
     let db = state.db_path.clone();
-    let cancel = Arc::new(AtomicBool::new(false));
+    let ctrl = Arc::new(TransferControl::new());
     if let Ok(mut map) = state.active_transfers.lock() {
-        map.insert(item_id.clone(), Arc::clone(&cancel));
+        map.insert(item_id.clone(), Arc::clone(&ctrl));
     }
 
-    let cancel_worker = Arc::clone(&cancel);
+    let ctrl_worker = Arc::clone(&ctrl);
     let item_id_worker = item_id.clone();
 
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -268,7 +328,7 @@ async fn restore_item(
             &item_id_worker,
             conflict_mode,
             custom_dest_dir.as_deref(),
-            &cancel_worker,
+            &ctrl_worker.cancel,
             |progress: ArchiveProgress| {
                 let _ = app.emit("archive-progress", &progress);
             },
@@ -278,7 +338,7 @@ async fn restore_item(
     .map_err(|e| e.to_string())?;
 
     if let Ok(mut map) = state.active_transfers.lock() {
-        if map.get(&item_id).is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+        if map.get(&item_id).is_some_and(|c| Arc::ptr_eq(c, &ctrl)) {
             map.remove(&item_id);
         }
     }
@@ -289,12 +349,34 @@ async fn restore_item(
 #[tauri::command]
 fn cancel_archive_transfer(state: State<'_, ArchiveState>, key: String) -> bool {
     if let Ok(map) = state.active_transfers.lock() {
-        if let Some(flag) = map.get(&key) {
-            flag.store(true, Ordering::Relaxed);
+        if let Some(ctrl) = map.get(&key) {
+            ctrl.cancel.store(true, Ordering::Relaxed);
             return true;
         }
     }
     false
+}
+
+#[tauri::command]
+fn pause_archive_transfer(state: State<'_, ArchiveState>, key: String) -> bool {
+    if let Ok(map) = state.active_transfers.lock() {
+        if let Some(ctrl) = map.get(&key) {
+            ctrl.pause.store(true, Ordering::Relaxed);
+            return true;
+        }
+    }
+    false
+}
+
+#[tauri::command]
+async fn discard_interrupted_archive(
+    state: State<'_, ArchiveState>,
+    item_id: String,
+) -> Result<(), String> {
+    let db = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || archive::discard_interrupted_archive(&db, &item_id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -393,6 +475,8 @@ pub fn run() {
             active_transfers: Arc::new(Mutex::new(HashMap::new())),
         })
         .setup(|app| {
+            let db_path = archive::default_db_path();
+            let _ = archive::recover_interrupted_transfers(&db_path);
             let handle = app.handle().clone();
             std::thread::Builder::new()
                 .name("spacelens-drive-watcher".into())
@@ -428,8 +512,11 @@ pub fn run() {
             list_archived_items,
             refresh_archive_health,
             archive_item,
+            resume_archive_item,
             restore_item,
             cancel_archive_transfer,
+            pause_archive_transfer,
+            discard_interrupted_archive,
             break_archive_association,
             finalize_deleted_archive,
             reveal_in_explorer,
