@@ -3,6 +3,7 @@ import { AlertTriangle, Bug, Code2, ExternalLink, Globe, Trash2, X } from 'lucid
 import type { DeleteItemResult, ThemeMode } from '../types/disk';
 import { openExternalUrl, type AppPlatform } from '../lib/backend';
 import { formatBytes } from '../lib/categories';
+import type { ThemeCopy } from '../lib/themeCopy';
 
 function trashName(platform: AppPlatform): string {
   return platform === 'windows' ? 'Recycle Bin' : 'Trash';
@@ -14,6 +15,7 @@ interface DeleteConfirmDialogProps {
   permanent: boolean;
   networkShare?: boolean;
   platform: AppPlatform;
+  copy?: ThemeCopy;
   onCancel: () => void;
   onConfirm: () => void;
 }
@@ -28,6 +30,7 @@ export function DeleteConfirmDialog({
   permanent,
   networkShare = false,
   platform,
+  copy,
   onCancel,
   onConfirm,
 }: DeleteConfirmDialogProps) {
@@ -47,6 +50,7 @@ export function DeleteConfirmDialog({
 
   const noun = itemCount === 1 ? 'item' : 'items';
   const target = trashName(platform);
+  const sizeLabel = formatBytes(totalBytes);
 
   const description = networkShare
     ? `Network shares (SMB/NFS) do not have a ${target}. Deleting ${itemCount === 1 ? 'this item' : 'these items'} will permanently remove ${itemCount === 1 ? 'it' : 'them'} and clean up empty scaffold folders. This cannot be undone.`
@@ -65,9 +69,13 @@ export function DeleteConfirmDialog({
           </div>
           <div className="modal-title-group">
             <h2 id="delete-modal-title" className="modal-title">
-              {permanent
-                ? `Permanently delete ${itemCount} ${noun} (${formatBytes(totalBytes)})?`
-                : `Delete ${itemCount} ${noun} (${formatBytes(totalBytes)})?`}
+              {copy
+                ? permanent
+                  ? `${copy.deleteConfirmBtn(true)} ${itemCount} ${noun} (${sizeLabel})?`
+                  : copy.deleteTitle(itemCount, sizeLabel)
+                : permanent
+                  ? `Permanently delete ${itemCount} ${noun} (${sizeLabel})?`
+                  : `Delete ${itemCount} ${noun} (${sizeLabel})?`}
             </h2>
             <p className="modal-desc">{description}</p>
           </div>
@@ -86,7 +94,7 @@ export function DeleteConfirmDialog({
             className="modal-btn danger"
             onClick={onConfirm}
           >
-            {permanent ? 'Permanently Delete' : 'Delete'}
+            {copy ? copy.deleteConfirmBtn(permanent) : permanent ? 'Permanently Delete' : 'Delete'}
           </button>
         </div>
       </div>
@@ -188,7 +196,7 @@ export function AboutDialog({ theme, platform, onClose }: AboutDialogProps) {
           </svg>
           <div className="modal-title-group" style={{ flex: 1 }}>
             <h2 id="about-title" className="modal-title">SpaceLens</h2>
-            <p className="modal-desc mono">Version 0.6.1 · app.spacelens.diskanalyzer</p>
+            <p className="modal-desc mono">Version 0.6.2 · app.spacelens.diskanalyzer</p>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close about dialog">
             <X size={15} />

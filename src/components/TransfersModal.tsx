@@ -1,14 +1,18 @@
 import { useEffect } from 'react';
-import { Archive, ArrowLeftRight, Pause, RotateCcw, X } from 'lucide-react';
+import { Archive, ArrowLeftRight, Pause, Play, RotateCcw, Trash2, X } from 'lucide-react';
 import type { ArchiveProgress, ArchivedItem } from '../types/disk';
 import { formatBytes, formatCount, formatSpeed } from '../lib/categories';
+import type { ThemeCopy } from '../lib/themeCopy';
 
 interface TransfersModalProps {
   activeTransfers: Record<string, ArchiveProgress>;
   archivedItems: ArchivedItem[];
+  copy: ThemeCopy;
   onPauseOne: (progress: ArchiveProgress) => void;
   onCancelOne: (progress: ArchiveProgress) => void;
   onCancelAll: () => void;
+  onResumeInterrupted: (item: ArchivedItem) => void;
+  onDiscardInterrupted: (item: ArchivedItem) => void;
   onClose: () => void;
 }
 
@@ -19,9 +23,12 @@ function getBasename(p: string): string {
 export function TransfersModal({
   activeTransfers,
   archivedItems,
+  copy,
   onPauseOne,
   onCancelOne,
   onCancelAll,
+  onResumeInterrupted,
+  onDiscardInterrupted,
   onClose,
 }: TransfersModalProps) {
   useEffect(() => {
@@ -33,6 +40,11 @@ export function TransfersModal({
   }, [onClose]);
 
   const entries = Object.entries(activeTransfers);
+  const activeIds = new Set(entries.map(([, p]) => p.itemId).filter(Boolean));
+  const interruptedItems = archivedItems.filter(
+    (i) => i.status === 'interrupted' && !activeIds.has(i.id),
+  );
+  const totalCount = entries.length + interruptedItems.length;
 
   function findTargetLabel(p: ArchiveProgress): string | null {
     const match = archivedItems.find(
@@ -56,12 +68,12 @@ export function TransfersModal({
           </div>
           <div className="modal-title-group" style={{ flex: 1 }}>
             <h2 id="transfers-modal-title" className="modal-title">
-              Active Transfers
+              {copy.activeTransfers}
             </h2>
             <p className="modal-desc">
-              {entries.length === 0
-                ? 'No transfers are currently running.'
-                : `${entries.length} active transfer${entries.length === 1 ? '' : 's'} in progress.`}
+              {totalCount === 0
+                ? 'No active or paused transfers.'
+                : `${entries.length} active · ${interruptedItems.length} paused / interrupted.`}
             </p>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close transfers dialog">
@@ -70,87 +82,167 @@ export function TransfersModal({
         </div>
 
         <div className="transfers-list">
-          {entries.length === 0 ? (
+          {totalCount === 0 ? (
             <div className="target-empty">All active transfers have finished.</div>
           ) : (
-            entries.map(([key, p]) => {
-              const pct =
-                p.totalBytes > 0
-                  ? Math.min(100, Math.round((p.bytesCopied / p.totalBytes) * 100))
-                  : 0;
-              const targetLabel = findTargetLabel(p);
-              const name = getBasename(p.itemPath);
-              return (
-                <div key={key} className="transfer-card">
-                  <div className="transfer-card-top">
-                    <div className="transfer-card-title" title={p.itemPath}>
-                      {p.op === 'archive' ? (
-                        <Archive size={13.5} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-                      ) : (
-                        <RotateCcw size={13.5} style={{ color: 'var(--badge-mft-text)', flexShrink: 0 }} />
-                      )}
-                      <span className="transfer-item-name">{name}</span>
-                      <span className="transfer-op-tag">
-                        {p.op === 'archive' ? 'Archive' : 'Restore'}
-                        {targetLabel ? ` → ${targetLabel}` : ''}
-                      </span>
-                    </div>
-                    <div className="transfer-card-actions">
-                      {p.op === 'archive' && (
+            <>
+              {entries.map(([key, p]) => {
+                const pct =
+                  p.totalBytes > 0
+                    ? Math.min(100, Math.round((p.bytesCopied / p.totalBytes) * 100))
+                    : 0;
+                const targetLabel = findTargetLabel(p);
+                const name = getBasename(p.itemPath);
+                const isStopping = Boolean(p.stopping);
+                return (
+                  <div key={key} className="transfer-card">
+                    <div className="transfer-card-top">
+                      <div className="transfer-card-title" title={p.itemPath}>
+                        {p.op === 'archive' ? (
+                          <Archive size={13.5} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                        ) : (
+                          <RotateCcw size={13.5} style={{ color: 'var(--badge-mft-text)', flexShrink: 0 }} />
+                        )}
+                        <span className="transfer-item-name">{name}</span>
+                        <span className="transfer-op-tag">
+                          {p.op === 'archive' ? copy.archiveTo : copy.restore}
+                          {targetLabel ? ` ${targetLabel}` : ''}
+                        </span>
+                      </div>
+                      <div className="transfer-card-actions">
+                        {p.op === 'archive' && (
+                          <button
+                            type="button"
+                            className="archive-resume-inline"
+                            disabled={isStopping}
+                            onClick={() => onPauseOne(p)}
+                            title="Pause transfer and keep partial file for later resume"
+                          >
+                            <Pause size={10} style={{ marginRight: 3, verticalAlign: '-1px' }} />
+                            {p.stopping === 'pausing' ? copy.pausing : copy.pause}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          className="archive-resume-inline"
-                          onClick={() => onPauseOne(p)}
-                          title="Pause transfer and keep partial file for later resume"
+                          className="scan-cancel-inline"
+                          disabled={isStopping}
+                          onClick={() => onCancelOne(p)}
+                          title="Cancel transfer and clean up partial files"
                         >
-                          <Pause size={10} style={{ marginRight: 3, verticalAlign: '-1px' }} />
-                          Pause
+                          {p.stopping === 'cancelling' ? copy.cancelling : copy.cancel}
                         </button>
+                      </div>
+                    </div>
+
+                    <div
+                      className="transfer-bar-track"
+                      role="progressbar"
+                      aria-valuenow={pct}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-label={`${name} transfer progress`}
+                    >
+                      <div className="transfer-bar-fill" style={{ width: `${pct}%` }} />
+                    </div>
+
+                    <div className="transfer-card-meta mono">
+                      <span className="transfer-pct">{pct}%</span>
+                      <span>
+                        {formatBytes(p.bytesCopied)} / {formatBytes(p.totalBytes)}
+                      </span>
+                      {p.stopping ? (
+                        <span className="transfer-speed">
+                          · {p.stopping === 'pausing' ? copy.pausing : copy.cancelling}
+                        </span>
+                      ) : p.bytesPerSec && p.bytesPerSec > 0 ? (
+                        <span className="transfer-speed">· {formatSpeed(p.bytesPerSec)}</span>
+                      ) : null}
+                      {!p.stopping && p.resumedFromBytes && p.resumedFromBytes > 0 ? (
+                        <span className="transfer-resumed">
+                          · resumed at {formatBytes(p.resumedFromBytes)}
+                        </span>
+                      ) : null}
+                      {p.totalFiles > 0 && (
+                        <span className="transfer-files">
+                          {formatCount(p.filesCopied)} / {formatCount(p.totalFiles)} files
+                        </span>
                       )}
-                      <button
-                        type="button"
-                        className="scan-cancel-inline"
-                        onClick={() => onCancelOne(p)}
-                        title="Cancel transfer and clean up partial files"
-                      >
-                        Cancel
-                      </button>
                     </div>
                   </div>
+                );
+              })}
 
-                  <div
-                    className="transfer-bar-track"
-                    role="progressbar"
-                    aria-valuenow={pct}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-label={`${name} transfer progress`}
-                  >
-                    <div className="transfer-bar-fill" style={{ width: `${Math.max(2, pct)}%` }} />
-                  </div>
+              {interruptedItems.length > 0 && (
+                <>
+                  {entries.length > 0 && (
+                    <div className="transfer-section-label">{copy.statusInterrupted}</div>
+                  )}
+                  {interruptedItems.map((item) => {
+                    const copied = item.bytesCopied ?? 0;
+                    const pct =
+                      item.sizeBytes > 0
+                        ? Math.min(99, Math.round((copied / item.sizeBytes) * 100))
+                        : 0;
+                    const name = getBasename(item.sourcePath);
+                    return (
+                      <div key={item.id} className="transfer-card interrupted">
+                        <div className="transfer-card-top">
+                          <div className="transfer-card-title" title={item.sourcePath}>
+                            <Archive size={13.5} style={{ color: '#d99b26', flexShrink: 0 }} />
+                            <span className="transfer-item-name">{name}</span>
+                            <span className="transfer-op-tag">
+                              {copy.statusInterrupted} → {item.targetLabel}
+                            </span>
+                          </div>
+                          <div className="transfer-card-actions">
+                            <button
+                              type="button"
+                              className="archive-resume-inline"
+                              onClick={() => onResumeInterrupted(item)}
+                              title="Resume transfer from verified offset"
+                            >
+                              <Play size={9.5} style={{ marginRight: 3, verticalAlign: '-0.5px' }} />
+                              {copy.resume}
+                            </button>
+                            <button
+                              type="button"
+                              className="scan-cancel-inline"
+                              onClick={() => onDiscardInterrupted(item)}
+                              title="Delete partial files and tracking record"
+                            >
+                              <Trash2 size={10} style={{ marginRight: 3, verticalAlign: '-1px' }} />
+                              Clean Up
+                            </button>
+                          </div>
+                        </div>
 
-                  <div className="transfer-card-meta mono">
-                    <span className="transfer-pct">{pct}%</span>
-                    <span>
-                      {formatBytes(p.bytesCopied)} / {formatBytes(p.totalBytes)}
-                    </span>
-                    {p.bytesPerSec && p.bytesPerSec > 0 ? (
-                      <span className="transfer-speed">· {formatSpeed(p.bytesPerSec)}</span>
-                    ) : null}
-                    {p.resumedFromBytes && p.resumedFromBytes > 0 ? (
-                      <span className="transfer-resumed">
-                        · resumed at {formatBytes(p.resumedFromBytes)}
-                      </span>
-                    ) : null}
-                    {p.totalFiles > 0 && (
-                      <span className="transfer-files">
-                        {formatCount(p.filesCopied)} / {formatCount(p.totalFiles)} files
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })
+                        <div
+                          className="transfer-bar-track"
+                          role="progressbar"
+                          aria-valuenow={pct}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-label={`${name} paused progress`}
+                        >
+                          <div
+                            className="transfer-bar-fill interrupted"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+
+                        <div className="transfer-card-meta mono">
+                          <span style={{ color: '#d99b26', fontWeight: 700 }}>{pct}%</span>
+                          <span>
+                            {formatBytes(copied)} / {formatBytes(item.sizeBytes)}
+                          </span>
+                          <span className="transfer-files">{copy.statusInterrupted}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+            </>
           )}
         </div>
 

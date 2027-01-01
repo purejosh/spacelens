@@ -1,6 +1,7 @@
 import { RefreshCw, X } from 'lucide-react';
 import type { ActiveFilter, DiskNode, DriveInfo, FileCategory } from '../types/disk';
 import { CATEGORY_META, formatBytes, formatCompactCount, formatDuration } from '../lib/categories';
+import type { ThemeCopy } from '../lib/themeCopy';
 
 interface CapacityBarProps {
   drive: DriveInfo | null;
@@ -8,6 +9,7 @@ interface CapacityBarProps {
   isZoomed: boolean;
   isScanning: boolean;
   driveDisconnected?: boolean;
+  copy?: ThemeCopy;
   categories: Array<{ category: FileCategory; size: number; count: number; percent: number }>;
   elapsedMs: number;
   activeFilter: ActiveFilter;
@@ -23,6 +25,7 @@ export function CapacityBar({
   isZoomed,
   isScanning,
   driveDisconnected = false,
+  copy,
   categories,
   elapsedMs,
   activeFilter,
@@ -116,7 +119,7 @@ export function CapacityBar({
             title="Cancel current scan"
           >
             <X size={13} />
-            Cancel
+            {copy?.cancel ?? 'Cancel'}
           </button>
         ) : (
           <button
@@ -127,7 +130,7 @@ export function CapacityBar({
             title={driveDisconnected ? 'Drive is disconnected' : 'Rescan current drive'}
           >
             <RefreshCw size={13} />
-            Scan
+            {copy?.scan ?? 'Scan'}
           </button>
         )}
       </div>

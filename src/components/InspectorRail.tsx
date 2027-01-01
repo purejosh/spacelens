@@ -26,6 +26,7 @@ interface InspectorRailProps {
   onSelectFile: (file: FlatFileEntry) => void;
   onHoverFile: (id: number | null) => void;
   onApplySearch?: (query: string) => void;
+  noResultsText?: string;
 }
 
 export function InspectorRail({
@@ -43,6 +44,7 @@ export function InspectorRail({
   onSelectFile,
   onHoverFile,
   onApplySearch,
+  noResultsText,
 }: InspectorRailProps) {
   const maxCatSize = Math.max(1, categories[0]?.size ?? 1);
   const maxExtSize = Math.max(1, extensions[0]?.size ?? 1);
@@ -198,7 +200,7 @@ export function InspectorRail({
           {filteredFiles.length === 0 ? (
             <div className="empty-state">
               <FileSearch size={22} opacity={0.5} />
-              <span>No files match the current query or filter.</span>
+              <span>{noResultsText ?? 'No files match the current query or filter.'}</span>
               {(searchText || hasFilter) && (
                 <button
                   onClick={onClearFilter}

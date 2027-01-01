@@ -18,6 +18,7 @@ import {
 import type { DiskNode, DriveInfo, ScanMode, ThemeMode } from '../types/disk';
 import { formatBytes } from '../lib/categories';
 import { isTauriRuntime } from '../lib/backend';
+import type { ThemeCopy } from '../lib/themeCopy';
 
 export type AppView = 'explorer' | 'archived';
 
@@ -42,6 +43,7 @@ interface TopBarProps {
   searchText: string;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   theme: ThemeMode;
+  copy?: ThemeCopy;
   onViewChange: (view: AppView) => void;
   onOpenSettings: () => void;
   onSelectDrive: (drive: DriveInfo) => void;
@@ -70,6 +72,7 @@ export function TopBar({
   searchText,
   searchInputRef,
   theme,
+  copy,
   onViewChange,
   onOpenSettings,
   onSelectDrive,
@@ -83,8 +86,10 @@ export function TopBar({
   onRequestClose,
 }: TopBarProps) {
   const [driveMenuOpen, setDriveMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
+  const searchWrapRef = useRef<HTMLDivElement>(null);
   const lastSignalRef = useRef(drivePickerSignal);
 
   useEffect(() => {
@@ -105,6 +110,24 @@ export function TopBar({
     window.addEventListener('mousedown', onClick);
     return () => window.removeEventListener('mousedown', onClick);
   }, [driveMenuOpen]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    function onDown(ev: MouseEvent) {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(ev.target as Node)) {
+        setSearchOpen(false);
+      }
+    }
+    function onKey(ev: KeyboardEvent) {
+      if (ev.key === 'Escape') setSearchOpen(false);
+    }
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [searchOpen]);
 
   // Track window maximized state cleanly inside Tauri desktop
   useEffect(() => {
@@ -193,22 +216,28 @@ export function TopBar({
             onClick={() => onViewChange('explorer')}
           >
             <LayoutGrid size={13} />
-            Explorer
+            {copy?.explorerTab ?? 'Explorer'}
           </button>
           <button
             id="view-archived-tab"
             role="tab"
             aria-selected={activeView === 'archived'}
             className={`view-tab-btn ${activeView === 'archived' ? 'active' : ''}`}
-            onClick={() => onViewChange('archived')}
+            onClick={() => {
+              setDriveMenuOpen(false);
+              setSearchOpen(false);
+              onViewChange('archived');
+            }}
           >
             <Archive size={13} />
-            Archived
+            {copy?.archivedTab ?? 'Archived'}
             {archivedCount > 0 && <span className="tab-badge mono">{archivedCount}</span>}
           </button>
         </div>
 
-        <div className="toolbar-divider" />
+        {activeView === 'explorer' && (
+          <>
+            <div className="toolbar-divider" />
 
         {/* Drive Selector */}
         <div className="drive-picker" ref={pickerRef}>
@@ -296,85 +325,111 @@ export function TopBar({
           )}
         </div>
 
-        {/* Back / Forward / Up */}
-        <div className="nav-group">
-          <button
-            id="nav-back-btn"
-            className="icon-btn"
-            disabled={!canGoBack}
-            onClick={onGoBack}
-            title="Back (Alt+Left / Mouse Back)"
-            aria-label="Back"
-          >
-            <ArrowLeft size={15} />
-          </button>
-          <button
-            id="nav-forward-btn"
-            className="icon-btn"
-            disabled={!canGoForward}
-            onClick={onGoForward}
-            title="Forward (Alt+Right / Mouse Forward)"
-            aria-label="Forward"
-          >
-            <ArrowRight size={15} />
-          </button>
-          <button
-            id="nav-up-btn"
-            className="icon-btn"
-            disabled={!canGoUp}
-            onClick={onGoUp}
-            title="Parent folder (Backspace)"
-            aria-label="Up one folder"
-          >
-            <ArrowUp size={15} />
-          </button>
-        </div>
-
-        {/* Breadcrumbs */}
-        <nav className="breadcrumb-bar" aria-label="Folder path" data-tauri-drag-region>
-          {breadcrumbs.map((node, i) => {
-            const isLast = i === breadcrumbs.length - 1;
-            return (
-              <span key={node.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-                {i > 0 && <ChevronRight size={13} className="crumb-sep" />}
-                <button
-                  className={`crumb-btn ${isLast ? 'current' : ''}`}
-                  onClick={() => onNavigateBreadcrumb(node.id)}
-                  title={node.name}
-                >
-                  {node.name}
-                </button>
-              </span>
-            );
-          })}
-        </nav>
-
-        {/* Search */}
-        <div className="search-box">
-          <Search size={14} />
-          <input
-            ref={searchInputRef}
-            id="global-search-input"
-            className="search-input"
-            type="text"
-            value={searchText}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search, *.iso, >1gb…"
-            aria-label="Search files"
-          />
-          {searchText ? (
+        {/* Address bar: slim Back / Forward / Up fused into left edge of breadcrumbs */}
+        <div className="address-bar">
+          <div className="nav-inline-group">
             <button
-              className="clear-mini"
-              onClick={() => onSearchChange('')}
-              aria-label="Clear search"
-              title="Clear search (Esc)"
+              id="nav-back-btn"
+              className="nav-inline-btn nav-history-btn"
+              disabled={!canGoBack}
+              onClick={onGoBack}
+              title="Back (Alt+Left / Mouse Back)"
+              aria-label="Back"
             >
-              <X size={12} />
+              <ArrowLeft size={13} />
             </button>
-          ) : (
-            <span className="kbd-hint">/</span>
-          )}
+            <button
+              id="nav-forward-btn"
+              className="nav-inline-btn nav-history-btn"
+              disabled={!canGoForward}
+              onClick={onGoForward}
+              title="Forward (Alt+Right / Mouse Forward)"
+              aria-label="Forward"
+            >
+              <ArrowRight size={13} />
+            </button>
+            <button
+              id="nav-up-btn"
+              className="nav-inline-btn"
+              disabled={!canGoUp}
+              onClick={onGoUp}
+              title="Parent folder (Backspace)"
+              aria-label="Up one folder"
+            >
+              <ArrowUp size={13} />
+            </button>
+          </div>
+          <span className="address-sep" aria-hidden="true" />
+          <nav className="breadcrumb-bar" aria-label="Folder path" data-tauri-drag-region>
+            {breadcrumbs.map((node, i) => {
+              const isLast = i === breadcrumbs.length - 1;
+              return (
+                <span key={node.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                  {i > 0 && <ChevronRight size={13} className="crumb-sep" />}
+                  <button
+                    className={`crumb-btn ${isLast ? 'current' : ''}`}
+                    onClick={() => onNavigateBreadcrumb(node.id)}
+                    title={node.name}
+                  >
+                    {node.name}
+                  </button>
+                </span>
+              );
+            })}
+          </nav>
         </div>
+
+        {/* Search (collapses into an icon + popover at narrow widths / high zoom) */}
+        <div className={`search-wrap ${searchOpen ? 'open' : ''}`} ref={searchWrapRef}>
+          <button
+            type="button"
+            id="compact-search-toggle-btn"
+            className={`icon-btn search-toggle-btn ${searchOpen || searchText ? 'active' : ''}`}
+            onClick={() => {
+              const next = !searchOpen;
+              setSearchOpen(next);
+              if (next) {
+                window.setTimeout(() => {
+                  searchInputRef.current?.focus();
+                  searchInputRef.current?.select();
+                }, 0);
+              }
+            }}
+            title="Search files (/ or Ctrl+K)"
+            aria-label="Search files"
+            aria-expanded={searchOpen}
+          >
+            <Search size={15} />
+            {searchText && <span className="search-active-dot" aria-hidden="true" />}
+          </button>
+          <div className="search-box">
+            <Search size={14} />
+            <input
+              ref={searchInputRef}
+              id="global-search-input"
+              className="search-input"
+              type="text"
+              value={searchText}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder={copy?.searchPlaceholder ?? 'Search, *.iso, >1gb…'}
+              aria-label="Search files"
+            />
+            {searchText ? (
+              <button
+                className="clear-mini"
+                onClick={() => onSearchChange('')}
+                aria-label="Clear search"
+                title="Clear search (Esc)"
+              >
+                <X size={12} />
+              </button>
+            ) : (
+              <span className="kbd-hint">/</span>
+            )}
+          </div>
+        </div>
+          </>
+        )}
       </div>
 
       {/* Unified seamless right-edge chrome: Settings, Minimize, Maximize, Close */}
@@ -383,8 +438,8 @@ export function TopBar({
           id="open-settings-btn"
           className="win-ctrl-btn"
           onClick={onOpenSettings}
-          title="Settings"
-          aria-label="Settings"
+          title={copy?.settingsTitle ?? 'Settings'}
+          aria-label={copy?.settingsTitle ?? 'Settings'}
         >
           <Settings size={14} strokeWidth={1.55} />
         </button>

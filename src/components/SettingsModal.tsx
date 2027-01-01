@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { Columns2, LayoutGrid, ListTree, Moon, Settings, Sun, X, Zap } from 'lucide-react';
 import type { LayoutMode, ThemeMode } from '../types/disk';
+import type { ThemeCopy } from '../lib/themeCopy';
 
 interface SettingsModalProps {
   theme: ThemeMode;
   layoutMode: LayoutMode;
   uiScale: number;
   osScale: number;
+  copy: ThemeCopy;
   onThemeChange: (theme: ThemeMode) => void;
   onLayoutChange: (mode: LayoutMode) => void;
   onUiScaleChange: (percent: number) => void;
@@ -18,6 +20,7 @@ export function SettingsModal({
   layoutMode,
   uiScale,
   osScale,
+  copy,
   onThemeChange,
   onLayoutChange,
   onUiScaleChange,
@@ -26,6 +29,9 @@ export function SettingsModal({
   const [prevUiScale, setPrevUiScale] = useState(uiScale);
   const [draftScale, setDraftScale] = useState(uiScale);
   const debounceRef = useRef<number | null>(null);
+  const draggingRef = useRef(false);
+  const latestDraftRef = useRef(uiScale);
+  const committedScaleRef = useRef(uiScale);
 
   if (uiScale !== prevUiScale) {
     setPrevUiScale(uiScale);
@@ -33,10 +39,34 @@ export function SettingsModal({
   }
 
   useEffect(() => {
+    committedScaleRef.current = uiScale;
+    if (!draggingRef.current) {
+      latestDraftRef.current = uiScale;
+    }
+  }, [uiScale]);
+
+  useEffect(() => {
+    function finishDrag() {
+      if (!draggingRef.current) return;
+      draggingRef.current = false;
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+      const next = latestDraftRef.current;
+      if (next !== committedScaleRef.current) {
+        committedScaleRef.current = next;
+        onUiScaleChange(next);
+      }
+    }
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', finishDrag);
     return () => {
+      window.removeEventListener('pointerup', finishDrag);
+      window.removeEventListener('pointercancel', finishDrag);
       if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
     };
-  }, []);
+  }, [onUiScaleChange]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -48,19 +78,36 @@ export function SettingsModal({
 
   function handleSliderInput(next: number) {
     setDraftScale(next);
+    latestDraftRef.current = next;
+    // Wait until the user releases the mouse button before zooming mid-drag.
+    if (draggingRef.current) return;
     if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
     debounceRef.current = window.setTimeout(() => {
       debounceRef.current = null;
-      onUiScaleChange(next);
-    }, 450);
+      if (next !== committedScaleRef.current) {
+        committedScaleRef.current = next;
+        onUiScaleChange(next);
+      }
+    }, 350);
+  }
+
+  function handlePointerDown() {
+    draggingRef.current = true;
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
   }
 
   function handleResetScale() {
+    draggingRef.current = false;
     if (debounceRef.current !== null) {
       window.clearTimeout(debounceRef.current);
       debounceRef.current = null;
     }
     setDraftScale(100);
+    latestDraftRef.current = 100;
+    committedScaleRef.current = 100;
     onUiScaleChange(100);
   }
 
@@ -81,9 +128,9 @@ export function SettingsModal({
           </div>
           <div className="modal-title-group" style={{ flex: 1 }}>
             <h2 id="settings-modal-title" className="modal-title">
-              Settings
+              {copy.settingsTitle}
             </h2>
-            <p className="modal-desc">Appearance and workspace layout preferences.</p>
+            <p className="modal-desc">{copy.settingsSubtitle}</p>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close settings">
             <X size={15} />
@@ -115,7 +162,7 @@ export function SettingsModal({
               onClick={() => onThemeChange('cyberpunk')}
             >
               <Zap size={14} />
-              Cyberpunk
+              {copy.themeLabel}
             </button>
           </div>
         </div>
@@ -182,6 +229,7 @@ export function SettingsModal({
               max={200}
               step={10}
               value={draftScale}
+              onPointerDown={handlePointerDown}
               onChange={(e) => handleSliderInput(Number(e.target.value))}
               aria-label="UI scale multiplier"
             />
@@ -190,6 +238,7 @@ export function SettingsModal({
         </div>
 
         <div className="modal-actions">
+          {copy.deckStamp && <span className="settings-deck-stamp mono">{copy.deckStamp}</span>}
           <button className="modal-btn secondary" onClick={onClose} autoFocus>
             Done
           </button>

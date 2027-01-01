@@ -54,6 +54,7 @@ import {
   pruneNodesByIds,
 } from './lib/treeUtils';
 import { formatBytes, formatCount } from './lib/categories';
+import { getThemeCopy } from './lib/themeCopy';
 import { TopBar, type AppView } from './components/TopBar';
 import { CapacityBar } from './components/CapacityBar';
 import { Treemap } from './components/Treemap';
@@ -701,7 +702,12 @@ export function App() {
           path,
           targetId,
           (p) => {
-            setActiveTransfers((prev) => ({ ...prev, [key]: p }));
+            setActiveTransfers((prev) => ({
+            ...prev,
+            [key]: prev[key]?.stopping
+              ? { ...p, stopping: prev[key].stopping, bytesPerSec: 0 }
+              : p,
+          }));
             if (!refreshedInProgressRow && p.itemId) {
               refreshedInProgressRow = true;
               void listArchivedItems()
@@ -750,7 +756,12 @@ export function App() {
       }));
       try {
         const resp = await restoreItem(item.id, mode, customDestDir, (p) => {
-          setActiveTransfers((prev) => ({ ...prev, [key]: p }));
+          setActiveTransfers((prev) => ({
+            ...prev,
+            [key]: prev[key]?.stopping
+              ? { ...p, stopping: prev[key].stopping, bytesPerSec: 0 }
+              : p,
+          }));
         });
         if (resp.outcome === 'conflict') {
           setRestoreConflict({
@@ -776,8 +787,26 @@ export function App() {
     [handleRefreshArchiveHealth, showToast],
   );
 
+  const markTransferStopping = useCallback(
+    (itemId: string | undefined, itemPath: string | undefined, stopping: 'pausing' | 'cancelling') => {
+      setActiveTransfers((prev) => {
+        let changed = false;
+        const next: Record<string, ArchiveProgress> = { ...prev };
+        for (const [k, v] of Object.entries(prev)) {
+          if ((itemId && v.itemId === itemId) || (itemPath && v.itemPath === itemPath)) {
+            next[k] = { ...v, stopping, bytesPerSec: 0 };
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    },
+    [],
+  );
+
   const handleCancelTransfer = useCallback(
     async (item: ArchivedItem) => {
+      markTransferStopping(item.id, item.sourcePath, 'cancelling');
       const cancelledById = await cancelArchiveTransfer(item.id);
       const cancelled = cancelledById || (await cancelArchiveTransfer(item.sourcePath));
       if (cancelled) {
@@ -786,11 +815,12 @@ export function App() {
         showToast('No active transfer found for this item');
       }
     },
-    [showToast],
+    [markTransferStopping, showToast],
   );
 
   const handleCancelOneProgress = useCallback(
     async (p: ArchiveProgress) => {
+      markTransferStopping(p.itemId, p.itemPath, 'cancelling');
       const cancelled =
         (p.itemId ? await cancelArchiveTransfer(p.itemId) : false) ||
         (await cancelArchiveTransfer(p.itemPath));
@@ -800,13 +830,14 @@ export function App() {
         showToast('Transfer already finishing or not found');
       }
     },
-    [showToast],
+    [markTransferStopping, showToast],
   );
 
   const handleCancelAllTransfers = useCallback(async () => {
     const entries = Object.values(activeTransfersRef.current);
     let any = false;
     for (const p of entries) {
+      markTransferStopping(p.itemId, p.itemPath, 'cancelling');
       const ok =
         (p.itemId ? await cancelArchiveTransfer(p.itemId) : false) ||
         (await cancelArchiveTransfer(p.itemPath));
@@ -815,10 +846,11 @@ export function App() {
     if (any) {
       showToast('Cancelling active transfers — cleaning up partial files…');
     }
-  }, [showToast]);
+  }, [markTransferStopping, showToast]);
 
   const handlePauseTransfer = useCallback(
     async (item: ArchivedItem) => {
+      markTransferStopping(item.id, item.sourcePath, 'pausing');
       const ok =
         (await pauseArchiveTransfer(item.id)) || (await pauseArchiveTransfer(item.sourcePath));
       if (ok) {
@@ -827,11 +859,12 @@ export function App() {
         showToast('No active archive transfer found to pause');
       }
     },
-    [showToast],
+    [markTransferStopping, showToast],
   );
 
   const handlePauseOneProgress = useCallback(
     async (p: ArchiveProgress) => {
+      markTransferStopping(p.itemId, p.itemPath, 'pausing');
       const ok =
         (p.itemId ? await pauseArchiveTransfer(p.itemId) : false) ||
         (await pauseArchiveTransfer(p.itemPath));
@@ -841,7 +874,7 @@ export function App() {
         showToast('Transfer already finishing or cannot be paused');
       }
     },
-    [showToast],
+    [markTransferStopping, showToast],
   );
 
   const handlePauseAllTransfers = useCallback(async () => {
@@ -849,6 +882,7 @@ export function App() {
     let any = false;
     for (const p of entries) {
       if (p.op !== 'archive') continue;
+      markTransferStopping(p.itemId, p.itemPath, 'pausing');
       const ok =
         (p.itemId ? await pauseArchiveTransfer(p.itemId) : false) ||
         (await pauseArchiveTransfer(p.itemPath));
@@ -857,7 +891,7 @@ export function App() {
     if (any) {
       showToast('Pausing transfers — saving checkpoints…');
     }
-  }, [showToast]);
+  }, [markTransferStopping, showToast]);
 
   const handleResumeTransfer = useCallback(
     async (item: ArchivedItem) => {
@@ -880,7 +914,12 @@ export function App() {
       }));
       try {
         const completed = await resumeArchiveItem(item.id, (p) => {
-          setActiveTransfers((prev) => ({ ...prev, [key]: p }));
+          setActiveTransfers((prev) => ({
+            ...prev,
+            [key]: prev[key]?.stopping
+              ? { ...p, stopping: prev[key].stopping, bytesPerSec: 0 }
+              : p,
+          }));
         });
         setArchivedItems((prev) => [completed, ...prev.filter((i) => i.id !== completed.id)]);
         showToast(
@@ -1350,6 +1389,12 @@ export function App() {
   const isZoomed = Boolean(scanResult && zoomNode && zoomNode.id !== scanResult.root.id);
   const canGoUp = Boolean(zoomNode && treeIndex && treeIndex.parentById.has(zoomNode.id));
 
+  const copy = useMemo(() => getThemeCopy(theme), [theme]);
+  const interruptedCount = useMemo(
+    () => archivedItems.filter((i) => i.status === 'interrupted').length,
+    [archivedItems],
+  );
+
   const transferSummary = useMemo(() => {
     const list = Object.values(activeTransfers);
     if (list.length === 0) return null;
@@ -1357,17 +1402,27 @@ export function App() {
     let totalBytes = 0;
     let hasArchive = false;
     let hasRestore = false;
+    let allCancelling = true;
+    let allPausing = true;
     for (const p of list) {
       bytesCopied += p.bytesCopied;
       totalBytes += p.totalBytes;
       if (p.op === 'archive') hasArchive = true;
       else hasRestore = true;
+      if (p.stopping !== 'cancelling') allCancelling = false;
+      if (p.stopping !== 'pausing') allPausing = false;
     }
     const percent = totalBytes > 0 ? Math.min(100, Math.round((bytesCopied / totalBytes) * 100)) : 0;
-    const baseLabel = hasArchive && hasRestore ? 'Transferring' : hasArchive ? 'Archiving' : 'Restoring';
-    const label = list.length > 1 ? `${baseLabel} (${list.length})…` : `${baseLabel}…`;
+    const baseLabel = hasArchive && !hasRestore ? copy.statusTransferring : hasRestore && !hasArchive ? `${copy.restore}…` : copy.statusTransferring;
+    const label = allCancelling
+      ? copy.cancelling
+      : allPausing
+        ? copy.pausing
+        : list.length > 1
+          ? `${baseLabel} (${list.length})`
+          : baseLabel;
     return { count: list.length, bytesCopied, totalBytes, percent, label, hasArchive, hasRestore };
-  }, [activeTransfers]);
+  }, [activeTransfers, copy]);
 
   return (
     <div className="app-shell">
@@ -1386,6 +1441,7 @@ export function App() {
         searchText={searchText}
         searchInputRef={searchInputRef}
         theme={theme}
+        copy={copy}
         onViewChange={handleViewChange}
         onOpenSettings={() => setSettingsOpen(true)}
         onSelectDrive={(drive) => {
@@ -1409,6 +1465,7 @@ export function App() {
           isZoomed={isZoomed}
           isScanning={isScanning}
           driveDisconnected={Boolean(disconnectedDrive)}
+          copy={copy}
           categories={subtreeStats.categories}
           elapsedMs={scanResult.elapsedMs}
           activeFilter={activeFilter}
@@ -1427,7 +1484,13 @@ export function App() {
           <div className="disconnect-banner-main">
             <Unplug size={14} className="disconnect-banner-icon" />
             <span>
-              {disconnectedDrive.midScan ? (
+              {theme === 'cyberpunk' ? (
+                <>
+                  <strong>{copy.disconnectBanner}</strong> —{' '}
+                  {disconnectedDrive.drive.label} (
+                  <span className="mono">{disconnectedDrive.drive.path}</span>)
+                </>
+              ) : disconnectedDrive.midScan ? (
                 <>
                   Scan stopped — <strong>{disconnectedDrive.drive.label}</strong> (
                   <span className="mono">{disconnectedDrive.drive.path}</span>) was disconnected.
@@ -1459,6 +1522,7 @@ export function App() {
             targets={archiveTargets}
             activeTransfers={activeTransfers}
             isRefreshing={isRefreshingArchive}
+            copy={copy}
             onRefreshHealth={() => void handleRefreshArchiveHealth()}
             onOpenSettings={() => setArchiveSettingsOpen(true)}
             onOpenTransfers={() => setTransfersOpen(true)}
@@ -1579,6 +1643,7 @@ export function App() {
               onSelectFile={handleSelectFileResult}
               onHoverFile={setHoveredId}
               onApplySearch={handleSearchChange}
+              noResultsText={copy.noSearchResults}
             />
           </>
         )}
@@ -1604,15 +1669,30 @@ export function App() {
                 {formatBytes(transferSummary.bytesCopied)} / {formatBytes(transferSummary.totalBytes)}
               </span>
             </button>
+          ) : interruptedCount > 0 ? (
+            <button
+              id="open-interrupted-transfers-btn"
+              type="button"
+              className="scan-pill interrupted clickable"
+              role="status"
+              aria-live="polite"
+              title="Click to view paused or interrupted transfers"
+              onClick={() => setTransfersOpen(true)}
+            >
+              <AlertTriangle size={11} />
+              <span>
+                {interruptedCount} {copy.statusInterrupted}
+              </span>
+            </button>
           ) : isScanning ? (
             <span className="scan-pill" role="status" aria-live="polite">
               <Loader2 size={11} className="spin" />
-              <span>{scanProgress?.phase ?? 'Scanning…'}</span>
+              <span>{scanProgress?.phase ?? copy.scanning}</span>
               {scanProgress && scanProgress.recordsScanned > 0 && (
                 <span className="mono">{formatCount(scanProgress.recordsScanned)}</span>
               )}
               <button className="scan-cancel-inline" onClick={handleCancelScan}>
-                Cancel
+                {copy.cancel}
               </button>
             </span>
           ) : scanResult?.mode === 'mft' || !isTauriRuntime() ? (
@@ -1639,9 +1719,10 @@ export function App() {
             (selectedIds.size > 1 ? (
               <span className="status-selection mono">{selectedIds.size} items selected</span>
             ) : (
-              selectedNode && (
+              selectedNode &&
+              selectedNode.id !== zoomNode?.id && (
                 <span className="status-selection mono" title={selectedPath}>
-                  {selectedPath} ({formatBytes(selectedNode.size)})
+                  {selectedNode.name} ({formatBytes(selectedNode.size)})
                 </span>
               )
             ))}
@@ -1681,6 +1762,7 @@ export function App() {
           hasFilter={Boolean(activeFilter.category || activeFilter.ext)}
           archiveTargets={archiveTargets}
           driveDisconnected={Boolean(disconnectedDrive)}
+          copy={copy}
           onClose={() => setContextMenu(null)}
           onZoom={(node) => navigateToFolder(node.id)}
           onCopyPath={(p) => void handleCopyPath(p)}
@@ -1699,6 +1781,7 @@ export function App() {
           layoutMode={layoutMode}
           uiScale={uiScale}
           osScale={osScale}
+          copy={copy}
           onThemeChange={setTheme}
           onLayoutChange={setLayoutMode}
           onUiScaleChange={(pct) => applyUiScale(pct)}
@@ -1709,6 +1792,7 @@ export function App() {
       {archiveSettingsOpen && (
         <ArchiveSettingsModal
           targets={archiveTargets}
+          copy={copy}
           onClose={() => setArchiveSettingsOpen(false)}
           onAdd={async (label, rootPath) => {
             const added = await addArchiveTarget(label, rootPath);
@@ -1744,6 +1828,7 @@ export function App() {
           totalBytes={pendingDelete.totalBytes}
           permanent={pendingDelete.permanent}
           platform={platform}
+          copy={copy}
           onCancel={() => setPendingDelete(null)}
           onConfirm={() => void executePendingDelete()}
         />
@@ -1762,9 +1847,12 @@ export function App() {
         <TransfersModal
           activeTransfers={activeTransfers}
           archivedItems={archivedItems}
+          copy={copy}
           onPauseOne={(p) => void handlePauseOneProgress(p)}
           onCancelOne={(p) => void handleCancelOneProgress(p)}
           onCancelAll={() => void handleCancelAllTransfers()}
+          onResumeInterrupted={(item) => void handleResumeTransfer(item)}
+          onDiscardInterrupted={(item) => void handleDiscardInterrupted(item)}
           onClose={() => setTransfersOpen(false)}
         />
       )}
@@ -1776,6 +1864,7 @@ export function App() {
           permanent={pendingArchiveDelete.permanent}
           networkShare={pendingArchiveDelete.networkShare}
           platform={platform}
+          copy={copy}
           onCancel={() => setPendingArchiveDelete(null)}
           onConfirm={() => void executePendingArchiveDelete()}
         />
@@ -1864,7 +1953,7 @@ export function App() {
             {driveToast.isRemovable ? <Usb size={15} /> : <HardDrive size={15} />}
           </div>
           <div className="drive-toast-body">
-            <div className="drive-toast-title">New drive detected</div>
+            <div className="drive-toast-title">{copy.newDriveTitle}</div>
             <div className="drive-toast-meta">
               {driveToast.label} ({driveToast.id.length === 1 ? `${driveToast.id}:` : driveToast.path})
               {driveToast.totalBytes > 0 ? ` · ${formatBytes(driveToast.totalBytes)}` : ''}

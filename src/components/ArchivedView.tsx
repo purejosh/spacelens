@@ -17,12 +17,19 @@ import {
 } from 'lucide-react';
 import type { ArchiveProgress, ArchiveStatus, ArchiveTarget, ArchivedItem } from '../types/disk';
 import { formatBytes, formatRelativeDate } from '../lib/categories';
+import type { ThemeCopy } from '../lib/themeCopy';
+
+function isUncPath(path: string): boolean {
+  const p = path.trim();
+  return p.startsWith('\\\\') || p.startsWith('//');
+}
 
 interface ArchivedViewProps {
   items: ArchivedItem[];
   targets: ArchiveTarget[];
   activeTransfers: Record<string, ArchiveProgress>;
   isRefreshing: boolean;
+  copy: ThemeCopy;
   onRefreshHealth: () => void;
   onOpenSettings: () => void;
   onOpenTransfers: () => void;
@@ -36,18 +43,18 @@ interface ArchivedViewProps {
   onCopyPath: (path: string) => void;
 }
 
-function statusMeta(status: ArchiveStatus): { label: string; className: string } {
+function statusMeta(status: ArchiveStatus, copy: ThemeCopy): { label: string; className: string } {
   switch (status) {
     case 'healthy':
-      return { label: 'Healthy', className: 'status-pill healthy' };
+      return { label: copy.statusHealthy, className: 'status-pill healthy' };
     case 'offline_root':
-      return { label: 'Offline Root', className: 'status-pill offline' };
+      return { label: copy.statusOffline, className: 'status-pill offline' };
     case 'missing':
-      return { label: 'Missing', className: 'status-pill missing' };
+      return { label: copy.statusMissing, className: 'status-pill missing' };
     case 'in_progress':
-      return { label: 'Transferring…', className: 'status-pill progress' };
+      return { label: copy.statusTransferring, className: 'status-pill progress' };
     case 'interrupted':
-      return { label: 'Interrupted', className: 'status-pill interrupted' };
+      return { label: copy.statusInterrupted, className: 'status-pill interrupted' };
   }
 }
 
@@ -56,6 +63,7 @@ export function ArchivedView({
   targets,
   activeTransfers,
   isRefreshing,
+  copy,
   onRefreshHealth,
   onOpenSettings,
   onOpenTransfers,
@@ -100,7 +108,7 @@ export function ArchivedView({
   }
 
   function renderRow(item: ArchivedItem) {
-    const meta = statusMeta(item.status);
+    const meta = statusMeta(item.status, copy);
     const prog = item.status === 'in_progress' ? getItemProgress(item) : undefined;
     const isTransferring = item.status === 'in_progress';
     const isInterrupted = item.status === 'interrupted';
@@ -109,12 +117,17 @@ export function ArchivedView({
         ? Math.min(100, Math.round((prog.bytesCopied / prog.totalBytes) * 100))
         : isInterrupted && item.bytesCopied && item.sizeBytes > 0
           ? Math.min(99, Math.round((item.bytesCopied / item.sizeBytes) * 100))
-          : null;
+          : 0;
     const basename = item.sourcePath.split(/[\\/]/).filter(Boolean).pop() ?? item.sourcePath;
+    const offlineTip =
+      item.status === 'offline_root' && isUncPath(item.targetRootPath)
+        ? 'Share unreachable — if it requires a password, save its credentials in Windows Credential Manager.'
+        : undefined;
     const rowTitle =
       isInterrupted && item.bytesCopied && item.sizeBytes > 0
-        ? `${pct ?? 0}% transferred (${formatBytes(item.bytesCopied)} / ${formatBytes(item.sizeBytes)}) — click Resume to continue`
-        : undefined;
+        ? `${pct}% transferred (${formatBytes(item.bytesCopied)} / ${formatBytes(item.sizeBytes)}) — click ${copy.resume} to continue`
+        : offlineTip;
+    const isStopping = Boolean(prog?.stopping);
     return (
       <div
         key={item.id}
@@ -152,23 +165,33 @@ export function ArchivedView({
                 title="View active transfer progress"
                 onClick={onOpenTransfers}
               >
-                Transferring
+                {prog?.stopping === 'pausing'
+                  ? copy.pausing
+                  : prog?.stopping === 'cancelling'
+                    ? copy.cancelling
+                    : meta.label}
               </button>
               <button
                 type="button"
                 className="scan-cancel-inline"
+                disabled={isStopping}
                 title="Cancel transfer and clean up partial files"
                 onClick={() => onCancelTransfer(item)}
               >
                 <X size={10} style={{ marginRight: 2, verticalAlign: '-1px' }} />
-                Cancel
+                {copy.cancel}
               </button>
             </>
           ) : isInterrupted ? (
             <>
-              <span className={meta.className} title={rowTitle}>
-                Interrupted
-              </span>
+              <button
+                type="button"
+                className={`${meta.className} clickable`}
+                title={rowTitle ?? 'Open transfers modal'}
+                onClick={onOpenTransfers}
+              >
+                {meta.label}
+              </button>
               <button
                 type="button"
                 className="archive-resume-inline"
@@ -176,17 +199,19 @@ export function ArchivedView({
                 onClick={() => onResumeTransfer(item)}
               >
                 <Play size={9.5} style={{ marginRight: 2, verticalAlign: '-0.5px' }} />
-                Resume
+                {copy.resume}
               </button>
             </>
           ) : (
-            <span className={meta.className}>{meta.label}</span>
+            <span className={meta.className} title={rowTitle}>
+              {meta.label}
+            </span>
           )}
         </div>
-        {(isTransferring || (isInterrupted && pct !== null && pct > 0)) && (
+        {(isTransferring || (isInterrupted && pct > 0)) && (
           <div
             className={`archive-row-progress ${isInterrupted ? 'interrupted' : ''}`}
-            style={{ width: `${Math.max(3, pct ?? 4)}%` }}
+            style={{ width: `${pct}%` }}
             aria-hidden="true"
           />
         )}
@@ -199,10 +224,10 @@ export function ArchivedView({
       <div className="archived-toolbar">
         <div className="archived-summary">
           <Archive size={15} style={{ color: 'var(--accent)' }} />
-          <span className="archived-title">Archive</span>
+          <span className="archived-title">{copy.archiveTitle}</span>
           <span className="pane-subtitle mono">
             · {items.length} item{items.length === 1 ? '' : 's'} · {formatBytes(totalBytes)} ·{' '}
-            {targets.length} target{targets.length === 1 ? '' : 's'}
+            {targets.length} {targets.length === 1 ? 'node' : 'nodes'}
           </span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -212,7 +237,7 @@ export function ArchivedView({
             onClick={onOpenSettings}
           >
             <Settings size={13} />
-            Targets
+            {copy.targetsBtn}
           </button>
           <button
             id="archive-refresh-health-btn"
@@ -233,7 +258,8 @@ export function ArchivedView({
             No archived items tracked yet
           </span>
           <span>
-            Right-click any file or folder in Explorer and choose <strong>Archive to</strong>.
+            Right-click any file or folder in {copy.explorerTab} and choose{' '}
+            <strong>{copy.archiveTo}</strong>.
           </span>
           {targets.length === 0 && (
             <button
@@ -242,7 +268,7 @@ export function ArchivedView({
               onClick={onOpenSettings}
             >
               <Settings size={13} />
-              Configure Archive Target
+              Configure {copy.targetsBtn}
             </button>
           )}
         </div>
@@ -318,7 +344,7 @@ export function ArchivedView({
             }}
           >
             <RotateCcw size={14} />
-            Restore
+            {copy.restore}
           </button>
 
           {menu.item.status === 'healthy' && (
@@ -350,7 +376,7 @@ export function ArchivedView({
                 }}
               >
                 <Pause size={14} />
-                Pause Transfer
+                {copy.pause} Transfer
               </button>
               <button
                 id="archive-menu-cancel"
@@ -363,7 +389,7 @@ export function ArchivedView({
                 }}
               >
                 <X size={14} />
-                Cancel Transfer
+                {copy.cancel} Transfer
               </button>
             </>
           )}
@@ -381,7 +407,7 @@ export function ArchivedView({
                 }}
               >
                 <Play size={14} />
-                Resume Transfer
+                {copy.resume} Transfer
               </button>
               <button
                 id="archive-menu-discard"

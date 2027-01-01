@@ -1171,7 +1171,6 @@ fn copy_file_resumable(
     let mut reader =
         File::open(src).map_err(|e| format!("Failed to open {}: {e}", src.display()))?;
 
-    let mut resumed_offset: u64 = 0;
     let mut writer: Option<File> = None;
 
     if src_len > 0 && dst.exists() {
@@ -1229,9 +1228,8 @@ fn copy_file_resumable(
                     if reader.seek(SeekFrom::Start(existing_len)).is_ok()
                         && existing.seek(SeekFrom::Start(existing_len)).is_ok()
                     {
-                        resumed_offset = existing_len;
-                        tracker.bytes_copied += resumed_offset;
-                        tracker.resumed_from_bytes += resumed_offset;
+                        tracker.bytes_copied += existing_len;
+                        tracker.resumed_from_bytes += existing_len;
                         tracker.last_speed_bytes = tracker.bytes_copied;
                         tracker.last_speed_at = Instant::now();
                         tracker.emit(true);
@@ -1252,28 +1250,22 @@ fn copy_file_resumable(
         }
     };
 
-    let mut file_pos = resumed_offset;
     let mut buf = vec![0u8; COPY_BUF_SIZE];
 
     loop {
         if let Err(err) = tracker.check_cancel() {
-            if tracker.is_paused() {
-                let _ = writer.sync_all();
+            if tracker.is_cancelled() {
+                // Truncating to 0 lets SMB clients discard unflushed dirty writes before unlink.
+                let _ = writer.set_len(0);
+                drop(writer);
+            } else if tracker.is_paused() {
+                // Flush userspace buffer without stalling on SMB sync_all or tail read-back;
+                // resume always verifies head+tail SHA-256 directly between source and partial file.
+                let _ = writer.flush();
+                drop(writer);
                 if let Some(ctx) = resume_ctx.as_deref_mut() {
-                    let tail_hex = if ctx.is_single_file && file_pos > 0 {
-                        let tlen = file_pos.min(TAIL_HASH_SIZE);
-                        hash_file_slice(&mut writer, file_pos - tlen, tlen)
-                            .ok()
-                            .map(|h| sha256_hex(&h))
-                    } else {
-                        None
-                    };
-                    ctx.paused_tail_hex = tail_hex.clone();
-                    ctx.save_progress(
-                        tracker.bytes_copied,
-                        tracker.files_copied,
-                        tail_hex.as_deref(),
-                    );
+                    ctx.paused_tail_hex = None;
+                    ctx.save_progress(tracker.bytes_copied, tracker.files_copied, None);
                 }
             }
             return Err(err);
@@ -1288,11 +1280,9 @@ fn copy_file_resumable(
         writer
             .write_all(&buf[..n])
             .map_err(|e| format!("Write error on {}: {e}", dst.display()))?;
-        file_pos += n as u64;
         tracker.bytes_copied += n as u64;
         if let Some(ctx) = resume_ctx.as_deref_mut() {
             if ctx.last_db_save.elapsed().as_millis() >= CHECKPOINT_INTERVAL_MS {
-                let _ = writer.flush();
                 ctx.save_progress(tracker.bytes_copied, tracker.files_copied, None);
             }
         }

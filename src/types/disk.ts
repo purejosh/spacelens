@@ -152,6 +152,7 @@ export interface ArchiveProgress {
   totalFiles: number;
   bytesPerSec?: number;
   resumedFromBytes?: number;
+  stopping?: 'pausing' | 'cancelling';
 }
 
 export type RestoreConflictMode =

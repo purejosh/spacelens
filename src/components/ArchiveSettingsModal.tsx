@@ -1,9 +1,16 @@
 import { useEffect, useState } from 'react';
 import { Archive, Pencil, Plus, Trash2, X } from 'lucide-react';
 import type { ArchiveTarget } from '../types/disk';
+import type { ThemeCopy } from '../lib/themeCopy';
+
+function isUncPath(path: string): boolean {
+  const p = path.trim();
+  return p.startsWith('\\\\') || p.startsWith('//');
+}
 
 interface ArchiveSettingsModalProps {
   targets: ArchiveTarget[];
+  copy?: ThemeCopy;
   onClose: () => void;
   onAdd: (label: string, rootPath: string) => Promise<void>;
   onUpdate: (id: string, label: string, rootPath: string) => Promise<void>;
@@ -12,6 +19,7 @@ interface ArchiveSettingsModalProps {
 
 export function ArchiveSettingsModal({
   targets,
+  copy,
   onClose,
   onAdd,
   onUpdate,
@@ -89,7 +97,7 @@ export function ArchiveSettingsModal({
           </div>
           <div className="modal-title-group" style={{ flex: 1 }}>
             <h2 id="archive-settings-title" className="modal-title">
-              Archive Targets
+              {copy?.targetsTitle ?? 'Archive Targets'}
             </h2>
             <p className="modal-desc">
               Add local drives or network shares (SMB/NFS) as archive destinations. Each target
@@ -106,17 +114,31 @@ export function ArchiveSettingsModal({
           {targets.length === 0 ? (
             <div className="target-empty">No archive targets configured yet. Add one below.</div>
           ) : (
-            targets.map((t) => (
+            targets.map((t) => {
+              const showSmbHint = !t.online && isUncPath(t.rootPath);
+              return (
               <div key={t.id} className="target-row">
                 <span
                   className={`status-dot ${t.online ? 'online' : 'offline'}`}
-                  title={t.online ? 'Target root reachable' : 'Target root offline'}
+                  title={
+                    t.online
+                      ? 'Target root reachable'
+                      : showSmbHint
+                        ? 'Share unreachable — save credentials in Windows Credential Manager if required'
+                        : 'Target root offline'
+                  }
                 />
                 <div className="target-meta">
                   <div className="target-label">{t.label}</div>
                   <div className="target-path mono" title={t.rootPath}>
                     {t.rootPath}
                   </div>
+                  {showSmbHint && (
+                    <div className="target-offline-hint">
+                      Share unreachable — if it requires a password, save its credentials in Windows
+                      Credential Manager.
+                    </div>
+                  )}
                 </div>
                 <button
                   className="icon-btn"
@@ -141,7 +163,8 @@ export function ArchiveSettingsModal({
                   <Trash2 size={13} />
                 </button>
               </div>
-            ))
+              );
+            })
           )}
         </div>
 
