@@ -1,0 +1,36 @@
+SpaceLens Proprietary Source-Available License (All Rights Reserved)
+Copyright (c) 2027 purejosh. All rights reserved.
+
+1. SOURCE CODE INSPECTION
+You may view and read the source code in this repository solely for personal
+audit, security inspection, and educational review. Viewing this repository does
+not grant you an open-source license or any ownership rights in the software.
+
+2. OFFICIAL BINARY USE
+You are granted a non-exclusive, non-transferable, royalty-free license to
+download, install, and run unmodified official release binaries of SpaceLens
+published by Joshua Montano (such as via official GitHub Releases) for your own
+personal or internal business use.
+
+3. RESTRICTIONS
+Unless expressly authorized in writing by Joshua Montano, you may NOT:
+- Copy, modify, adapt, translate, or create derivative works from the source
+  code, UI design, themes, icons, or assets (including reskinning or
+  rebranding the software);
+- Distribute, sublicense, rent, lease, sell, or host the source code or
+  compiled binaries (modified or unmodified) to third parties;
+- Remove, alter, or obscure any copyright, trademark, or attribution notices.
+
+4. THIRD-PARTY COMPONENTS
+SpaceLens incorporates third-party open-source libraries (such as Rust crates
+and frontend packages), each governed by its own respective license. Nothing in
+this License restricts your rights under those third-party licenses.
+
+5. DISCLAIMER OF WARRANTY & LIMITATION OF LIABILITY
+THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHOR OR COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, DATA LOSS, OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING
+FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+IN THE SOFTWARE.

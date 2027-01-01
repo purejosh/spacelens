@@ -145,3 +145,69 @@
 
   --free-space: rgba(255, 255, 255, 0.07);
 }
+
+/* ===========================
+   CYBERPUNK — Night City HUD
+   =========================== */
+[data-theme='cyberpunk'] {
+  --bg-canvas: #06080b;
+  --bg-mesh:
+    radial-gradient(ellipse 62% 52% at 6% 4%, rgba(252, 238, 10, 0.11), transparent 58%),
+    radial-gradient(ellipse 56% 50% at 94% 8%, rgba(0, 240, 255, 0.16), transparent 60%),
+    radial-gradient(ellipse 64% 56% at 82% 94%, rgba(255, 0, 60, 0.16), transparent 62%),
+    radial-gradient(ellipse 48% 44% at 14% 92%, rgba(0, 245, 155, 0.09), transparent 60%);
+
+  --glass-bg: rgba(11, 14, 21, 0.84);
+  --glass-bg-strong: rgba(14, 18, 28, 0.94);
+  --glass-bg-subtle: rgba(0, 240, 255, 0.045);
+  --glass-bg-hover: rgba(252, 238, 10, 0.09);
+  --glass-bg-active: rgba(0, 240, 255, 0.16);
+  --glass-border: rgba(0, 240, 255, 0.2);
+  --glass-border-strong: rgba(252, 238, 10, 0.42);
+  --glass-specular: rgba(0, 240, 255, 0.24);
+
+  --treemap-well: rgba(4, 6, 9, 0.78);
+  --treemap-group-bg: rgba(0, 240, 255, 0.04);
+  --treemap-group-border: rgba(0, 240, 255, 0.22);
+  --treemap-group-header: rgba(252, 238, 10, 0.9);
+
+  --text-primary: #f6f8fa;
+  --text-secondary: #9fd9e3;
+  --text-tertiary: #6ca6b4;
+  --text-inverse: #07080b;
+
+  --accent: #fcee0a;
+  --accent-soft: rgba(252, 238, 10, 0.14);
+  --accent-border: rgba(252, 238, 10, 0.52);
+  --accent-text: #fcee0a;
+
+  --badge-mft-bg: rgba(0, 240, 255, 0.12);
+  --badge-mft-text: #00f0ff;
+  --badge-mft-border: rgba(0, 240, 255, 0.4);
+
+  --danger: #ff2a5f;
+  --danger-soft: rgba(255, 42, 95, 0.16);
+
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(0, 240, 255, 0.16);
+  --shadow-md:
+    0 12px 30px -10px rgba(0, 0, 0, 0.8),
+    0 0 0 1px rgba(0, 240, 255, 0.06),
+    inset 0 1px 0 rgba(0, 240, 255, 0.18);
+  --shadow-lg:
+    0 24px 56px -14px rgba(0, 0, 0, 0.9),
+    0 0 24px -8px rgba(0, 240, 255, 0.22),
+    inset 0 1px 0 rgba(252, 238, 10, 0.24);
+
+  --cat-video: #ff3864;
+  --cat-image: #fcee0a;
+  --cat-code: #00f0ff;
+  --cat-app: #2d8cff;
+  --cat-audio: #00f59b;
+  --cat-archive: #ff2ea6;
+  --cat-document: #7dff78;
+  --cat-system: #5a7490;
+  --cat-other: #6d7c8f;
+
+  --free-space: rgba(0, 240, 255, 0.08);
+}
+

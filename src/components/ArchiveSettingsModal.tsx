@@ -92,7 +92,7 @@ export function ArchiveSettingsModal({
               Archive Targets
             </h2>
             <p className="modal-desc">
-              Configure local drives or SMB/NFS mounts for cold-storage archiving. SpaceLens only
+              Configure local drives or SMB/NFS mounts as archive destinations. SpaceLens only
               tracks items it archives itself.
             </p>
           </div>
@@ -150,7 +150,7 @@ export function ArchiveSettingsModal({
               id="archive-target-label"
               className="form-input"
               type="text"
-              placeholder="Label (e.g. Cold NAS)"
+              placeholder="Label (e.g. NAS Share)"
               value={label}
               onChange={(e) => setLabel(e.target.value)}
             />

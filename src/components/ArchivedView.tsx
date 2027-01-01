@@ -115,7 +115,7 @@ export function ArchivedView({
       <div className="archived-toolbar">
         <div className="archived-summary">
           <Archive size={15} style={{ color: 'var(--accent)' }} />
-          <span className="archived-title">Cold Storage Archive</span>
+          <span className="archived-title">Archive</span>
           <span className="pane-subtitle mono">
             · {items.length} item{items.length === 1 ? '' : 's'} · {formatBytes(totalBytes)} ·{' '}
             {targets.length} target{targets.length === 1 ? '' : 's'}

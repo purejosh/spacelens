@@ -21,7 +21,9 @@ import {
   archiveItem,
   breakArchiveAssociation,
   cancelActiveScan,
+  detectFallbackPlatform,
   fetchDrives,
+  fetchPlatform,
   fetchSystemAccentColor,
   isTauriRuntime,
   listArchiveTargets,
@@ -34,6 +36,7 @@ import {
   runDriveScan,
   trashItems,
   updateArchiveTarget,
+  type AppPlatform,
 } from './lib/backend';
 import { applyAccentPalette } from './lib/accentColor';
 import {
@@ -51,6 +54,7 @@ import { InspectorRail, type RailTab } from './components/InspectorRail';
 import { ContextMenu, type ContextMenuState } from './components/ContextMenu';
 import { ArchivedView } from './components/ArchivedView';
 import { ArchiveSettingsModal } from './components/ArchiveSettingsModal';
+import { SettingsModal } from './components/SettingsModal';
 import { RestoreConflictDialog } from './components/RestoreConflictDialog';
 import {
   AboutDialog,
@@ -61,7 +65,7 @@ import {
 function getInitialTheme(): ThemeMode {
   try {
     const saved = localStorage.getItem('spacelens-theme');
-    if (saved === 'light' || saved === 'dark') return saved;
+    if (saved === 'light' || saved === 'dark' || saved === 'cyberpunk') return saved;
   } catch {
     // ignore storage errors
   }
@@ -92,6 +96,7 @@ interface PendingRestoreConflict {
 
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [platform, setPlatform] = useState<AppPlatform>(detectFallbackPlatform);
   const [systemAccent, setSystemAccent] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<AppView>('explorer');
 
@@ -101,7 +106,8 @@ export function App() {
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
 
   const [zoomId, setZoomId] = useState<number | null>(null);
-  const [history, setHistory] = useState<number[]>([]);
+  const [backStack, setBackStack] = useState<number[]>([]);
+  const [forwardStack, setForwardStack] = useState<number[]>([]);
   const [zoomTrigger, setZoomTrigger] = useState(0);
 
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
@@ -120,6 +126,7 @@ export function App() {
   const [archiveProgress, setArchiveProgress] = useState<ArchiveProgress | null>(null);
   const [isRefreshingArchive, setIsRefreshingArchive] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [archiveSettingsOpen, setArchiveSettingsOpen] = useState(false);
   const [restoreConflict, setRestoreConflict] = useState<PendingRestoreConflict | null>(null);
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -156,9 +163,12 @@ export function App() {
     applyAccentPalette(systemAccent, theme);
   }, [theme, systemAccent]);
 
-  // Read Windows user accent color once at startup, asynchronously (non-blocking, no watcher).
+  // Read OS platform and Windows user accent color once at startup, asynchronously (non-blocking, no watcher).
   useEffect(() => {
     let active = true;
+    void fetchPlatform().then((p) => {
+      if (active) setPlatform(p);
+    });
     void fetchSystemAccentColor().then((hex) => {
       if (active && hex) setSystemAccent(hex);
     });
@@ -211,7 +221,8 @@ export function App() {
     setScanResult(prev);
     if (prev) {
       setZoomId(prev.root.id);
-      setHistory([]);
+      setBackStack([]);
+      setForwardStack([]);
     }
     showToast('Scan cancelled');
   }, [showToast]);
@@ -251,7 +262,8 @@ export function App() {
         if (controller.signal.aborted) return;
         setScanResult(result);
         setZoomId(result.root.id);
-        setHistory([]);
+        setBackStack([]);
+        setForwardStack([]);
         setSelectedIds(new Set([result.root.id]));
         setPrimarySelectedId(result.root.id);
         setHoveredId(null);
@@ -338,7 +350,10 @@ export function App() {
       if (!treeIndex) return;
       const target = treeIndex.byId.get(targetId);
       if (!target || !target.isDir || target.id === zoomId) return;
-      if (zoomId !== null) setHistory((h) => [...h, zoomId]);
+      if (zoomId !== null) {
+        setBackStack((prev) => [...prev, zoomId]);
+        setForwardStack([]);
+      }
       setZoomId(target.id);
       setSelectedIds(new Set([target.id]));
       setPrimarySelectedId(target.id);
@@ -349,17 +364,32 @@ export function App() {
   );
 
   const handleGoBack = useCallback(() => {
-    setHistory((prev) => {
-      if (prev.length === 0) return prev;
-      const next = prev.slice(0, -1);
-      const dest = prev[prev.length - 1];
-      setZoomId(dest);
-      setSelectedIds(new Set([dest]));
-      setPrimarySelectedId(dest);
-      setZoomTrigger((t) => t + 1);
-      return next;
-    });
-  }, []);
+    if (backStack.length === 0) return;
+    const dest = backStack[backStack.length - 1];
+    setBackStack((prev) => prev.slice(0, -1));
+    if (zoomId !== null) {
+      setForwardStack((fwd) => [...fwd, zoomId]);
+    }
+    setZoomId(dest);
+    setSelectedIds(new Set([dest]));
+    setPrimarySelectedId(dest);
+    setHoveredId(null);
+    setZoomTrigger((t) => t + 1);
+  }, [backStack, zoomId]);
+
+  const handleGoForward = useCallback(() => {
+    if (forwardStack.length === 0) return;
+    const dest = forwardStack[forwardStack.length - 1];
+    setForwardStack((prev) => prev.slice(0, -1));
+    if (zoomId !== null) {
+      setBackStack((bk) => [...bk, zoomId]);
+    }
+    setZoomId(dest);
+    setSelectedIds(new Set([dest]));
+    setPrimarySelectedId(dest);
+    setHoveredId(null);
+    setZoomTrigger((t) => t + 1);
+  }, [forwardStack, zoomId]);
 
   const handleGoUp = useCallback(() => {
     if (!treeIndex || zoomId === null) return;
@@ -557,8 +587,9 @@ export function App() {
       const uPaths = trashUnavailableItems.map((r) => r.path);
       const uBytes = uIds.reduce((sum, id) => sum + (treeIndex.byId.get(id)?.size ?? 0), 0);
       if (removedIds.size > 0) {
+        const bin = platform === 'windows' ? 'Recycle Bin' : 'Trash';
         showToast(
-          `Moved ${removedIds.size} item${removedIds.size === 1 ? '' : 's'} to Trash (${formatBytes(reclaimedBytes)} reclaimed)`,
+          `Moved ${removedIds.size} item${removedIds.size === 1 ? '' : 's'} to ${bin} (${formatBytes(reclaimedBytes)} reclaimed)`,
         );
       }
       setPendingDelete({ ids: uIds, paths: uPaths, totalBytes: uBytes, permanent: true });
@@ -575,12 +606,13 @@ export function App() {
     }
 
     if (removedIds.size > 0) {
-      const verb = req.permanent ? 'Permanently deleted' : 'Moved to Trash:';
+      const bin = platform === 'windows' ? 'Recycle Bin' : 'Trash';
+      const verb = req.permanent ? 'Permanently deleted' : `Moved to ${bin}:`;
       showToast(
         `${verb} ${removedIds.size} item${removedIds.size === 1 ? '' : 's'} · ${formatBytes(reclaimedBytes)} reclaimed`,
       );
     }
-  }, [pendingDelete, scanResult, treeIndex, pruneTreeAfterRemoval, showToast]);
+  }, [pendingDelete, scanResult, treeIndex, platform, pruneTreeAfterRemoval, showToast]);
 
   // Resizable split drag handling
   useEffect(() => {
@@ -609,7 +641,16 @@ export function App() {
       const target = e.target as HTMLElement | null;
       const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
 
-      if (pendingDelete || deleteErrors || aboutOpen || settingsOpen || restoreConflict) return;
+      if (
+        pendingDelete ||
+        deleteErrors ||
+        aboutOpen ||
+        settingsOpen ||
+        archiveSettingsOpen ||
+        restoreConflict
+      ) {
+        return;
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -648,11 +689,12 @@ export function App() {
       } else if (e.altKey && e.key === 'ArrowLeft') {
         e.preventDefault();
         handleGoBack();
+      } else if (e.altKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleGoForward();
       } else if (e.key === 'Backspace') {
         e.preventDefault();
         handleGoUp();
-      } else if (e.key.toLowerCase() === 't') {
-        setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
       }
     }
     window.addEventListener('keydown', onKeyDown);
@@ -660,9 +702,11 @@ export function App() {
   }, [
     aboutOpen,
     activeFilter,
+    archiveSettingsOpen,
     contextMenu,
     deleteErrors,
     handleGoBack,
+    handleGoForward,
     handleGoUp,
     pendingDelete,
     requestDeleteSelection,
@@ -670,6 +714,38 @@ export function App() {
     searchText,
     settingsOpen,
   ]);
+
+  // Global Mouse Back (button 3) / Forward (button 4) navigation
+  useEffect(() => {
+    function blockDefault(e: MouseEvent) {
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault();
+      }
+    }
+    function onMouseUp(e: MouseEvent) {
+      if (e.button === 3) {
+        e.preventDefault();
+        if (activeView === 'archived') {
+          setActiveView('explorer');
+        } else {
+          handleGoBack();
+        }
+      } else if (e.button === 4) {
+        e.preventDefault();
+        if (activeView === 'explorer') {
+          handleGoForward();
+        }
+      }
+    }
+    window.addEventListener('mousedown', blockDefault);
+    window.addEventListener('auxclick', blockDefault);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('mousedown', blockDefault);
+      window.removeEventListener('auxclick', blockDefault);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [activeView, handleGoBack, handleGoForward]);
 
   const handleToggleCategory = useCallback((category: FileCategory) => {
     setActiveFilter((prev) =>
@@ -765,13 +841,12 @@ export function App() {
         drives={drives}
         activeDrive={scanResult?.drive ?? drives[0] ?? null}
         scanMode={scanResult?.mode ?? 'demo'}
-        isScanning={isScanning}
         breadcrumbs={breadcrumbs}
-        canGoBack={history.length > 0}
+        canGoBack={backStack.length > 0}
+        canGoForward={forwardStack.length > 0}
         canGoUp={canGoUp}
         searchText={searchText}
         searchInputRef={searchInputRef}
-        layoutMode={layoutMode}
         theme={theme}
         onViewChange={handleViewChange}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -779,15 +854,12 @@ export function App() {
           setActiveView('explorer');
           void executeScan(drive);
         }}
-        onRescan={() => scanResult && void executeScan(scanResult.drive)}
-        onCancelScan={handleCancelScan}
         onOpenAbout={() => setAboutOpen(true)}
         onGoBack={handleGoBack}
+        onGoForward={handleGoForward}
         onGoUp={handleGoUp}
         onNavigateBreadcrumb={navigateToFolder}
         onSearchChange={handleSearchChange}
-        onLayoutChange={setLayoutMode}
-        onThemeChange={setTheme}
       />
 
       {activeView === 'explorer' && scanResult && zoomNode && (
@@ -795,6 +867,7 @@ export function App() {
           drive={scanResult.drive}
           zoomNode={zoomNode}
           isZoomed={isZoomed}
+          isScanning={isScanning}
           categories={subtreeStats.categories}
           elapsedMs={scanResult.elapsedMs}
           activeFilter={activeFilter}
@@ -803,6 +876,8 @@ export function App() {
             setActiveFilter({});
             setSearchText('');
           }}
+          onRescan={() => scanResult && void executeScan(scanResult.drive)}
+          onCancelScan={handleCancelScan}
         />
       )}
 
@@ -813,7 +888,7 @@ export function App() {
             targets={archiveTargets}
             isRefreshing={isRefreshingArchive}
             onRefreshHealth={() => void handleRefreshArchiveHealth()}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={() => setArchiveSettingsOpen(true)}
             onRestore={(item) => void runRestore(item, 'fail_if_exists')}
             onBreakAssociation={(item) => void handleBreakAssociation(item)}
             onCopyPath={(p) => void handleCopyPath(p)}
@@ -989,16 +1064,13 @@ export function App() {
 
         <div className="status-right">
           <span className="shortcut-pill hide-md">
-            <span className="kbd-hint">Del</span> trash
+            <span className="kbd-hint">Del</span> {platform === 'windows' ? 'recycle' : 'trash'}
           </span>
           <span className="shortcut-pill hide-md">
             <span className="kbd-hint">/</span> search
           </span>
           <span className="shortcut-pill hide-md">
             <span className="kbd-hint">⌫</span> up
-          </span>
-          <span className="shortcut-pill hide-md">
-            <span className="kbd-hint">T</span> theme
           </span>
         </div>
       </footer>
@@ -1015,15 +1087,25 @@ export function App() {
           onFilterExt={(ext) => setActiveFilter({ ext })}
           onClearFilter={() => setActiveFilter({})}
           onArchive={(node, path, targetId) => void handleArchiveNode(node, path, targetId)}
-          onOpenArchiveSettings={() => setSettingsOpen(true)}
+          onOpenArchiveSettings={() => setArchiveSettingsOpen(true)}
           onDelete={requestDeleteSelection}
         />
       )}
 
       {settingsOpen && (
+        <SettingsModal
+          theme={theme}
+          layoutMode={layoutMode}
+          onThemeChange={setTheme}
+          onLayoutChange={setLayoutMode}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {archiveSettingsOpen && (
         <ArchiveSettingsModal
           targets={archiveTargets}
-          onClose={() => setSettingsOpen(false)}
+          onClose={() => setArchiveSettingsOpen(false)}
           onAdd={async (label, rootPath) => {
             const added = await addArchiveTarget(label, rootPath);
             setArchiveTargets((prev) => [...prev, added]);
@@ -1057,6 +1139,7 @@ export function App() {
           itemCount={pendingDelete.ids.length}
           totalBytes={pendingDelete.totalBytes}
           permanent={pendingDelete.permanent}
+          platform={platform}
           onCancel={() => setPendingDelete(null)}
           onConfirm={() => void executePendingDelete()}
         />
@@ -1071,7 +1154,9 @@ export function App() {
         />
       )}
 
-      {aboutOpen && <AboutDialog theme={theme} onClose={() => setAboutOpen(false)} />}
+      {aboutOpen && (
+        <AboutDialog theme={theme} platform={platform} onClose={() => setAboutOpen(false)} />
+      )}
 
       {toast && (
         <div className="toast" role="status" aria-live="polite">

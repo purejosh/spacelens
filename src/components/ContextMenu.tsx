@@ -118,7 +118,7 @@ export function ContextMenu({
 
       <div className="menu-sep" />
 
-      {/* Cold-Storage Archive */}
+      {/* Archive */}
       {archiveTargets.length === 0 ? (
         <button
           id="context-archive-setup-btn"

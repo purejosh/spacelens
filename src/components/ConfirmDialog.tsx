@@ -1,24 +1,31 @@
 import { useEffect, useRef } from 'react';
 import { AlertTriangle, Trash2, X } from 'lucide-react';
 import type { DeleteItemResult, ThemeMode } from '../types/disk';
+import type { AppPlatform } from '../lib/backend';
 import { formatBytes } from '../lib/categories';
+
+function trashName(platform: AppPlatform): string {
+  return platform === 'windows' ? 'Recycle Bin' : 'Trash';
+}
 
 interface DeleteConfirmDialogProps {
   itemCount: number;
   totalBytes: number;
   permanent: boolean;
+  platform: AppPlatform;
   onCancel: () => void;
   onConfirm: () => void;
 }
 
 /**
- * Confirmation dialog for Trash or explicit permanent-delete fallback.
+ * Confirmation dialog for Recycle Bin / Trash or explicit permanent-delete fallback.
  * Cancel is always focused by default — Delete is never the default action.
  */
 export function DeleteConfirmDialog({
   itemCount,
   totalBytes,
   permanent,
+  platform,
   onCancel,
   onConfirm,
 }: DeleteConfirmDialogProps) {
@@ -37,6 +44,13 @@ export function DeleteConfirmDialog({
   }, [onCancel]);
 
   const noun = itemCount === 1 ? 'item' : 'items';
+  const target = trashName(platform);
+
+  const description = permanent
+    ? `${platform === 'windows' ? 'The Recycle Bin' : 'Trash'} is unavailable for these items. Permanently deleting cannot be undone.`
+    : platform === 'windows'
+      ? `Items will be moved to the ${target}, where they can be recovered or permanently deleted at your discretion.`
+      : `Items will be moved to the ${target}, where they can be restored or permanently deleted whenever you choose.`;
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
@@ -51,11 +65,7 @@ export function DeleteConfirmDialog({
                 ? `Permanently delete ${itemCount} ${noun} (${formatBytes(totalBytes)})?`
                 : `Delete ${itemCount} ${noun} (${formatBytes(totalBytes)})?`}
             </h2>
-            <p className="modal-desc">
-              {permanent
-                ? 'OS Trash / Recycle Bin is unavailable for these items. Permanently deleting cannot be undone.'
-                : 'Items will be moved to your OS Trash / Recycle Bin so you can restore them if needed.'}
-            </p>
+            <p className="modal-desc">{description}</p>
           </div>
         </div>
         <div className="modal-actions">
@@ -139,10 +149,11 @@ export function DeleteErrorsDialog({
 
 interface AboutDialogProps {
   theme: ThemeMode;
+  platform: AppPlatform;
   onClose: () => void;
 }
 
-export function AboutDialog({ theme, onClose }: AboutDialogProps) {
+export function AboutDialog({ theme, platform, onClose }: AboutDialogProps) {
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose();
@@ -150,6 +161,8 @@ export function AboutDialog({ theme, onClose }: AboutDialogProps) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
+
+  const deleteLabel = platform === 'windows' ? 'Recycle Bin' : 'Trash';
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="about-title" onClick={onClose}>
@@ -164,7 +177,7 @@ export function AboutDialog({ theme, onClose }: AboutDialogProps) {
           </svg>
           <div className="modal-title-group" style={{ flex: 1 }}>
             <h2 id="about-title" className="modal-title">SpaceLens</h2>
-            <p className="modal-desc mono">Version 1.1.0 · app.spacelens.diskanalyzer</p>
+            <p className="modal-desc mono">Version 0.3.0 · app.spacelens.diskanalyzer</p>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close about dialog">
             <X size={15} />
@@ -173,7 +186,8 @@ export function AboutDialog({ theme, onClose }: AboutDialogProps) {
         <p className="modal-desc" style={{ marginTop: 2, lineHeight: 1.5 }}>
           A fast, calm, frosted-glass disk space analyzer powered by direct NTFS{' '}
           <span className="mono">$MFT</span> scanning on Windows and a parallel directory walker
-          fallback. Uses OS-native Trash / Recycle Bin deletion and non-blocking streaming scans.
+          fallback. Uses native {deleteLabel} deletion, verified archive offloading, and
+          non-blocking streaming scans.
         </p>
         <div className="modal-actions">
           <button className="modal-btn secondary" onClick={onClose} autoFocus>

@@ -19,6 +19,17 @@ struct ArchiveState {
 }
 
 #[tauri::command]
+fn get_platform() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
+}
+
+#[tauri::command]
 async fn get_admin_status() -> bool {
     tauri::async_runtime::spawn_blocking(spacelens_core::drives::is_elevated)
         .await
@@ -267,6 +278,7 @@ pub fn run() {
             db_path: archive::default_db_path(),
         })
         .invoke_handler(tauri::generate_handler![
+            get_platform,
             get_admin_status,
             get_system_accent_color,
             list_drives,

@@ -148,14 +148,31 @@ export function Treemap({
     ctx.clearRect(0, 0, size.w, size.h);
 
     const isLight = theme === 'light';
-    const groupBg = isLight ? 'rgba(255, 255, 255, 0.58)' : 'rgba(255, 255, 255, 0.042)';
-    const groupBorder = isLight ? 'rgba(15, 23, 42, 0.085)' : 'rgba(255, 255, 255, 0.09)';
-    const groupHeaderColor = isLight ? 'rgba(15, 23, 42, 0.72)' : 'rgba(226, 232, 240, 0.78)';
-    const groupSubColor = isLight ? 'rgba(15, 23, 42, 0.44)' : 'rgba(148, 163, 184, 0.62)';
+    const isCyber = theme === 'cyberpunk';
+    const groupBg = isCyber
+      ? 'rgba(0, 240, 255, 0.035)'
+      : isLight
+        ? 'rgba(255, 255, 255, 0.58)'
+        : 'rgba(255, 255, 255, 0.042)';
+    const groupBorder = isCyber
+      ? 'rgba(0, 240, 255, 0.24)'
+      : isLight
+        ? 'rgba(15, 23, 42, 0.085)'
+        : 'rgba(255, 255, 255, 0.09)';
+    const groupHeaderColor = isCyber
+      ? 'rgba(252, 238, 10, 0.92)'
+      : isLight
+        ? 'rgba(15, 23, 42, 0.72)'
+        : 'rgba(226, 232, 240, 0.78)';
+    const groupSubColor = isCyber
+      ? 'rgba(0, 240, 255, 0.72)'
+      : isLight
+        ? 'rgba(15, 23, 42, 0.44)'
+        : 'rgba(148, 163, 184, 0.62)';
     const computedAccent = getComputedStyle(document.documentElement)
       .getPropertyValue('--accent')
       .trim();
-    const accentColor = computedAccent || (isLight ? '#2563eb' : '#60a5fa');
+    const accentColor = computedAccent || (isCyber ? '#fcee0a' : isLight ? '#2563eb' : '#60a5fa');
 
     // Draw group containers first (by depth), then leaf tiles
     for (const r of rects) {
@@ -164,7 +181,7 @@ export function Treemap({
       const isSelected = selectedIds.has(r.node.id);
 
       if (r.isGroup) {
-        const radius = r.depth === 0 ? 10 : 7;
+        const radius = isCyber ? 2.5 : r.depth === 0 ? 10 : 7;
         ctx.save();
         ctx.globalAlpha = matched ? 1 : 0.3;
 
@@ -200,9 +217,11 @@ export function Treemap({
         continue;
       }
 
-      // Leaf tile — soft frosted cushion aesthetic
+      // Leaf tile — soft frosted cushion aesthetic (angular HUD tiles in Cyberpunk mode)
       const pal = getTilePalette(r.node.category, theme, r.node.id);
-      const radius = Math.min(8, Math.max(2.5, Math.min(r.w, r.h) * 0.16));
+      const radius = isCyber
+        ? Math.min(2.5, Math.min(r.w, r.h) * 0.1)
+        : Math.min(8, Math.max(2.5, Math.min(r.w, r.h) * 0.16));
 
       ctx.save();
       ctx.globalAlpha = matched ? 1 : 0.18;
@@ -224,6 +243,23 @@ export function Treemap({
         drawRoundedRect(ctx, r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, Math.max(1, radius - 0.5));
         ctx.fillStyle = sheen;
         ctx.fill();
+      }
+
+      // Subtle diagonal stipple pattern on aggregated "N smaller items" cluster tiles
+      if (r.isAggregate && r.w >= 10 && r.h >= 10) {
+        ctx.save();
+        drawRoundedRect(ctx, r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, Math.max(1, radius - 0.5));
+        ctx.clip();
+        ctx.strokeStyle = isLight ? 'rgba(15, 23, 42, 0.085)' : 'rgba(255, 255, 255, 0.09)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        const step = 7;
+        for (let sx = -r.h; sx < r.w + r.h; sx += step) {
+          ctx.moveTo(r.x + sx, r.y + r.h);
+          ctx.lineTo(r.x + sx + r.h, r.y);
+        }
+        ctx.stroke();
+        ctx.restore();
       }
 
       // Crisp border
@@ -324,14 +360,23 @@ export function Treemap({
 
   function handleClick(e: React.MouseEvent<HTMLCanvasElement>) {
     const hit = hitTest(e.clientX, e.clientY);
-    if (hit) onSelect(hit.node.id, e.ctrlKey || e.metaKey);
+    if (!hit) return;
+    if (hit.isAggregate) {
+      onSelect(hit.parentId, false);
+    } else {
+      onSelect(hit.node.id, e.ctrlKey || e.metaKey);
+    }
   }
 
   function handleDoubleClick(e: React.MouseEvent<HTMLCanvasElement>) {
     const hit = hitTest(e.clientX, e.clientY);
-    if (hit && hit.node.isDir) {
+    if (!hit) return;
+    if (hit.isAggregate) {
+      const parent = index.byId.get(hit.parentId);
+      if (parent && parent.id !== root.id) onZoom(parent);
+    } else if (hit.node.isDir) {
       onZoom(hit.node);
-    } else if (hit) {
+    } else {
       const parentId = index.parentById.get(hit.node.id);
       const parent = parentId !== undefined ? index.byId.get(parentId) : undefined;
       if (parent && parent.id !== root.id) onZoom(parent);
@@ -341,16 +386,27 @@ export function Treemap({
   function handleContextMenu(e: React.MouseEvent<HTMLCanvasElement>) {
     e.preventDefault();
     const hit = hitTest(e.clientX, e.clientY);
-    if (hit) {
-      if (!selectedIds.has(hit.node.id)) {
-        onSelect(hit.node.id, false);
+    if (!hit) return;
+    if (hit.isAggregate) {
+      const parent = index.byId.get(hit.parentId);
+      if (parent) {
+        onSelect(parent.id, false);
+        onContextMenu(e.clientX, e.clientY, parent);
       }
-      onContextMenu(e.clientX, e.clientY, hit.node);
+      return;
     }
+    if (!selectedIds.has(hit.node.id)) {
+      onSelect(hit.node.id, false);
+    }
+    onContextMenu(e.clientX, e.clientY, hit.node);
   }
 
   const tooltip = pointer?.rect;
-  const tooltipPath = tooltip ? (index.pathById.get(tooltip.node.id) ?? tooltip.node.name) : '';
+  const tooltipPath = tooltip
+    ? tooltip.isAggregate
+      ? `${index.pathById.get(tooltip.parentId) ?? root.name} (grouped smaller items)`
+      : (index.pathById.get(tooltip.node.id) ?? tooltip.node.name)
+    : '';
   const tooltipLeft = pointer
     ? Math.min(window.innerWidth - 336, pointer.x + 16)
     : 0;

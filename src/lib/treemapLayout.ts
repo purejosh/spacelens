@@ -129,26 +129,82 @@ export function computeTreemapLayout(
     if (totalSize <= 0) return;
 
     const area = w * h;
-    const items: LayoutItem[] = children
+    const sortedItems: LayoutItem[] = children
       .map((child) => ({
         node: child,
         area: (child.size / totalSize) * area,
       }))
       .sort((a, b) => b.area - a.area);
 
+    // Aggregate sub-pixel tiny tail items into one proportional cluster tile so folders
+    // like WinSxS or node_modules fill their true footprint instead of leaving a blank hole.
+    const tinyAreaFloor = depth === 0 ? 48 : 30;
+    const splitIdx = sortedItems.findIndex((it) => it.area < tinyAreaFloor);
+    let items: LayoutItem[] = sortedItems;
+    const aggregateIds = new Map<number, number>(); // synthetic id -> entry count
+
+    if (splitIdx !== -1 && sortedItems.length - splitIdx >= 2) {
+      const tail = sortedItems.slice(splitIdx);
+      let aggSize = 0;
+      let aggAlloc = 0;
+      let aggFiles = 0;
+      let aggFolders = 0;
+      let aggMod = 0;
+      let aggArea = 0;
+      const catWeights = new Map<DiskNode['category'], number>();
+
+      for (const it of tail) {
+        aggSize += it.node.size;
+        aggAlloc += it.node.allocated;
+        aggFiles += it.node.files;
+        aggFolders += it.node.isDir ? it.node.folders + 1 : 0;
+        if (it.node.modified > aggMod) aggMod = it.node.modified;
+        aggArea += it.area;
+        catWeights.set(it.node.category, (catWeights.get(it.node.category) ?? 0) + it.node.size);
+      }
+
+      let dominant: DiskNode['category'] = 'other';
+      let bestW = 0;
+      for (const [cat, wt] of catWeights.entries()) {
+        if (wt > bestW) {
+          bestW = wt;
+          dominant = cat;
+        }
+      }
+
+      const syntheticId = -(Math.abs(node.id) * 16 + depth + 1);
+      aggregateIds.set(syntheticId, tail.length);
+      const aggNode: DiskNode = {
+        id: syntheticId,
+        name: `${tail.length.toLocaleString('en-US')} smaller items`,
+        isDir: true,
+        size: aggSize,
+        allocated: aggAlloc,
+        files: aggFiles,
+        folders: aggFolders,
+        modified: aggMod,
+        category: dominant,
+      };
+      items = [...sortedItems.slice(0, splitIdx), { node: aggNode, area: aggArea }];
+    }
+
     const placed: Array<{ node: DiskNode; x: number; y: number; w: number; h: number }> = [];
     squarify(items, x, y, w, h, placed);
 
     for (const p of placed) {
-      const gap = depth === 0 ? groupGap : 2.5;
+      const isAgg = aggregateIds.has(p.node.id);
+      const baseGap = depth === 0 ? groupGap : 2.5;
+      const minDim = Math.min(p.w, p.h);
+      const gap = minDim >= 14 ? baseGap : minDim >= 7 ? 1.2 : minDim >= 3 ? 0.5 : 0;
       const gx = p.x + gap * 0.5;
       const gy = p.y + gap * 0.5;
       const gw = Math.max(0, p.w - gap);
       const gh = Math.max(0, p.h - gap);
 
-      if (gw < 2.5 || gh < 2.5 || gw * gh < 9) continue;
+      if (gw < 1 || gh < 1) continue;
 
       const hasExpandableChildren =
+        !isAgg &&
         p.node.isDir &&
         Boolean(p.node.children && p.node.children.length > 0) &&
         depth < maxDepth - 1 &&
@@ -188,6 +244,8 @@ export function computeTreemapLayout(
           h: gh,
           depth,
           isGroup: false,
+          isAggregate: isAgg,
+          aggregateCount: isAgg ? aggregateIds.get(p.node.id) : undefined,
           headerHeight: 0,
           parentId: node.id,
           parentSize: node.size || totalSize,

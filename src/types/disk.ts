@@ -11,7 +11,7 @@ export type FileCategory =
 
 export type ScanMode = 'mft' | 'fallback' | 'demo';
 
-export type ThemeMode = 'light' | 'dark';
+export type ThemeMode = 'light' | 'dark' | 'cyberpunk';
 
 export type LayoutMode = 'split' | 'map' | 'tree';
 
@@ -100,6 +100,8 @@ export interface TreemapRect {
   h: number;
   depth: number;
   isGroup: boolean;
+  isAggregate?: boolean;
+  aggregateCount?: number;
   headerHeight: number;
   parentId: number;
   parentSize: number;

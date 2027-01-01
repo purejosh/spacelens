@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import { RefreshCw, X } from 'lucide-react';
 import type { ActiveFilter, DiskNode, DriveInfo, FileCategory } from '../types/disk';
 import { CATEGORY_META, formatBytes, formatCompactCount, formatDuration } from '../lib/categories';
 
@@ -6,22 +6,28 @@ interface CapacityBarProps {
   drive: DriveInfo | null;
   zoomNode: DiskNode;
   isZoomed: boolean;
+  isScanning: boolean;
   categories: Array<{ category: FileCategory; size: number; count: number; percent: number }>;
   elapsedMs: number;
   activeFilter: ActiveFilter;
   onToggleCategory: (category: FileCategory) => void;
   onClearFilter: () => void;
+  onRescan: () => void;
+  onCancelScan: () => void;
 }
 
 export function CapacityBar({
   drive,
   zoomNode,
   isZoomed,
+  isScanning,
   categories,
   elapsedMs,
   activeFilter,
   onToggleCategory,
   onClearFilter,
+  onRescan,
+  onCancelScan,
 }: CapacityBarProps) {
   const denominator =
     !isZoomed && drive && drive.totalBytes > 0 ? drive.totalBytes : Math.max(1, zoomNode.size);
@@ -97,6 +103,31 @@ export function CapacityBar({
           <span className="stat-label">Scan Time</span>
           <span className="stat-val mono">{formatDuration(elapsedMs)}</span>
         </div>
+
+        <div className="toolbar-divider" />
+
+        {isScanning ? (
+          <button
+            id="cancel-scan-btn"
+            className="scan-btn"
+            onClick={onCancelScan}
+            title="Cancel current scan"
+          >
+            <X size={13} />
+            Cancel
+          </button>
+        ) : (
+          <button
+            id="scan-drive-btn"
+            className="scan-btn"
+            onClick={onRescan}
+            disabled={!drive}
+            title="Rescan current drive"
+          >
+            <RefreshCw size={13} />
+            Scan
+          </button>
+        )}
       </div>
     </section>
   );

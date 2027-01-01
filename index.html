@@ -24,7 +24,7 @@
         try {
           var saved = localStorage.getItem('spacelens-theme');
           var theme =
-            saved === 'light' || saved === 'dark'
+            saved === 'light' || saved === 'dark' || saved === 'cyberpunk'
               ? saved
               : window.matchMedia('(prefers-color-scheme: dark)').matches
                 ? 'dark'

@@ -29,6 +29,28 @@ export async function fetchDrives(): Promise<DriveInfo[]> {
   return getDemoDrives();
 }
 
+export type AppPlatform = 'windows' | 'linux' | 'macos';
+
+export function detectFallbackPlatform(): AppPlatform {
+  if (typeof navigator === 'undefined') return 'linux';
+  const ua = navigator.userAgent.toLowerCase();
+  if (ua.includes('win')) return 'windows';
+  if (ua.includes('mac')) return 'macos';
+  return 'linux';
+}
+
+export async function fetchPlatform(): Promise<AppPlatform> {
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<AppPlatform>('get_platform');
+    } catch {
+      return detectFallbackPlatform();
+    }
+  }
+  return detectFallbackPlatform();
+}
+
 export async function fetchAdminStatus(): Promise<boolean> {
   if (isTauriRuntime()) {
     const { invoke } = await import('@tauri-apps/api/core');
@@ -202,7 +224,7 @@ export async function revealInFileManager(path: string): Promise<boolean> {
 }
 
 // =====================================
-// Cold-Storage Archive & Restore IPC
+// Archive & Restore IPC
 // =====================================
 
 const PREVIEW_TARGETS: ArchiveTarget[] = [];
