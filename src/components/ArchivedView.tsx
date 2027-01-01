@@ -9,18 +9,24 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
+  Trash2,
   Unlink2,
+  X,
 } from 'lucide-react';
-import type { ArchiveStatus, ArchiveTarget, ArchivedItem } from '../types/disk';
+import type { ArchiveProgress, ArchiveStatus, ArchiveTarget, ArchivedItem } from '../types/disk';
 import { formatBytes, formatRelativeDate } from '../lib/categories';
 
 interface ArchivedViewProps {
   items: ArchivedItem[];
   targets: ArchiveTarget[];
+  activeTransfers: Record<string, ArchiveProgress>;
   isRefreshing: boolean;
   onRefreshHealth: () => void;
   onOpenSettings: () => void;
+  onOpenTransfers: () => void;
   onRestore: (item: ArchivedItem) => void;
+  onDeleteArchive: (item: ArchivedItem) => void;
+  onCancelTransfer: (item: ArchivedItem) => void;
   onBreakAssociation: (item: ArchivedItem) => void;
   onCopyPath: (path: string) => void;
 }
@@ -41,10 +47,14 @@ function statusMeta(status: ArchiveStatus): { label: string; className: string }
 export function ArchivedView({
   items,
   targets,
+  activeTransfers,
   isRefreshing,
   onRefreshHealth,
   onOpenSettings,
+  onOpenTransfers,
   onRestore,
+  onDeleteArchive,
+  onCancelTransfer,
   onBreakAssociation,
   onCopyPath,
 }: ArchivedViewProps) {
@@ -72,13 +82,26 @@ export function ArchivedView({
   const missingItems = items.filter((i) => i.status === 'missing');
   const totalBytes = items.reduce((acc, i) => acc + i.sizeBytes, 0);
 
+  function getItemProgress(item: ArchivedItem): ArchiveProgress | undefined {
+    for (const p of Object.values(activeTransfers)) {
+      if (p.itemId === item.id || p.itemPath === item.sourcePath) return p;
+    }
+    return undefined;
+  }
+
   function renderRow(item: ArchivedItem) {
     const meta = statusMeta(item.status);
+    const prog = item.status === 'in_progress' ? getItemProgress(item) : undefined;
+    const pct =
+      prog && prog.totalBytes > 0
+        ? Math.min(100, Math.round((prog.bytesCopied / prog.totalBytes) * 100))
+        : null;
     const basename = item.sourcePath.split(/[\\/]/).filter(Boolean).pop() ?? item.sourcePath;
+    const isTransferring = item.status === 'in_progress';
     return (
       <div
         key={item.id}
-        className="archive-row"
+        className={`archive-row ${isTransferring ? 'transferring' : ''}`}
         role="row"
         onContextMenu={(e) => {
           e.preventDefault();
@@ -103,9 +126,41 @@ export function ArchivedView({
         </div>
         <div className="archive-num-cell mono">{formatBytes(item.sizeBytes)}</div>
         <div className="archive-num-cell hide-md">{formatRelativeDate(item.archivedAt)}</div>
-        <div className="archive-status-cell">
-          <span className={meta.className}>{meta.label}</span>
+        <div
+          className="archive-status-cell"
+          style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}
+        >
+          {isTransferring ? (
+            <>
+              <button
+                type="button"
+                className={`${meta.className} clickable`}
+                title="View active transfer progress"
+                onClick={onOpenTransfers}
+              >
+                {pct !== null ? `${pct}%` : meta.label}
+              </button>
+              <button
+                type="button"
+                className="scan-cancel-inline"
+                title="Cancel transfer and clean up partial files"
+                onClick={() => onCancelTransfer(item)}
+              >
+                <X size={10} style={{ marginRight: 2, verticalAlign: '-1px' }} />
+                Cancel
+              </button>
+            </>
+          ) : (
+            <span className={meta.className}>{meta.label}</span>
+          )}
         </div>
+        {isTransferring && (
+          <div
+            className="archive-row-progress"
+            style={{ width: `${Math.max(3, pct ?? 4)}%` }}
+            aria-hidden="true"
+          />
+        )}
       </div>
     );
   }
@@ -213,7 +268,7 @@ export function ArchivedView({
           className="context-menu"
           style={{
             left: Math.min(window.innerWidth - 220, Math.max(8, menu.x)),
-            top: Math.min(window.innerHeight - 190, Math.max(8, menu.y)),
+            top: Math.min(window.innerHeight - 220, Math.max(8, menu.y)),
           }}
           role="menu"
         >
@@ -235,6 +290,38 @@ export function ArchivedView({
             <RotateCcw size={14} />
             Restore
           </button>
+
+          {menu.item.status === 'healthy' && (
+            <button
+              id="archive-menu-delete"
+              className="menu-item danger"
+              role="menuitem"
+              onClick={() => {
+                const target = menu.item;
+                setMenu(null);
+                onDeleteArchive(target);
+              }}
+            >
+              <Trash2 size={14} />
+              Delete Archive…
+            </button>
+          )}
+
+          {menu.item.status === 'in_progress' && (
+            <button
+              id="archive-menu-cancel"
+              className="menu-item danger"
+              role="menuitem"
+              onClick={() => {
+                const target = menu.item;
+                setMenu(null);
+                onCancelTransfer(target);
+              }}
+            >
+              <X size={14} />
+              Cancel Transfer
+            </button>
+          )}
 
           {menu.item.status === 'missing' && (
             <button

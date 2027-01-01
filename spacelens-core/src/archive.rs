@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection};
@@ -74,6 +75,7 @@ pub struct ArchivedItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveProgress {
+    pub item_id: String,
     pub op: String, // "archive" | "restore"
     pub item_path: String,
     pub bytes_copied: u64,
@@ -603,6 +605,7 @@ fn measure_tree(path: &Path) -> Result<(u64, u64, bool), String> {
 }
 
 struct CopyTracker<'a> {
+    item_id: &'a str,
     op: &'a str,
     item_path: &'a str,
     total_bytes: u64,
@@ -610,13 +613,28 @@ struct CopyTracker<'a> {
     bytes_copied: u64,
     files_copied: u64,
     last_emit: Instant,
+    cancel: &'a AtomicBool,
     on_progress: &'a mut dyn FnMut(ArchiveProgress),
 }
 
 impl<'a> CopyTracker<'a> {
+    fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn check_cancel(&self) -> Result<(), String> {
+        if self.is_cancelled() {
+            let label = if self.op == "archive" { "Archive" } else { "Restore" };
+            Err(format!("{label} cancelled"))
+        } else {
+            Ok(())
+        }
+    }
+
     fn emit(&mut self, force: bool) {
         if force || self.last_emit.elapsed().as_millis() >= 120 {
             (self.on_progress)(ArchiveProgress {
+                item_id: self.item_id.to_string(),
                 op: self.op.to_string(),
                 item_path: self.item_path.to_string(),
                 bytes_copied: self.bytes_copied,
@@ -630,6 +648,7 @@ impl<'a> CopyTracker<'a> {
 }
 
 fn copy_file_streaming(src: &Path, dst: &Path, tracker: &mut CopyTracker<'_>) -> Result<(), String> {
+    tracker.check_cancel()?;
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create destination folder {}: {e}", parent.display()))?;
@@ -641,6 +660,7 @@ fn copy_file_streaming(src: &Path, dst: &Path, tracker: &mut CopyTracker<'_>) ->
     let mut buf = vec![0u8; COPY_BUF_SIZE];
 
     loop {
+        tracker.check_cancel()?;
         let n = reader
             .read(&mut buf)
             .map_err(|e| format!("Read error on {}: {e}", src.display()))?;
@@ -662,6 +682,7 @@ fn copy_file_streaming(src: &Path, dst: &Path, tracker: &mut CopyTracker<'_>) ->
 }
 
 fn copy_tree_streaming(src: &Path, dst: &Path, tracker: &mut CopyTracker<'_>) -> Result<(), String> {
+    tracker.check_cancel()?;
     let meta = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
     if !meta.is_dir() {
         return copy_file_streaming(src, dst, tracker);
@@ -671,9 +692,11 @@ fn copy_tree_streaming(src: &Path, dst: &Path, tracker: &mut CopyTracker<'_>) ->
     let mut stack = vec![(src.to_path_buf(), dst.to_path_buf())];
 
     while let Some((cur_src, cur_dst)) = stack.pop() {
+        tracker.check_cancel()?;
         let entries = fs::read_dir(&cur_src)
             .map_err(|e| format!("Failed to read {}: {e}", cur_src.display()))?;
         for entry in entries {
+            tracker.check_cancel()?;
             let entry = entry.map_err(|e| e.to_string())?;
             let sp = entry.path();
             let dp = cur_dst.join(entry.file_name());
@@ -694,13 +717,16 @@ fn copy_tree_streaming(src: &Path, dst: &Path, tracker: &mut CopyTracker<'_>) ->
 }
 
 fn merge_tree_verified(src: &Path, dst: &Path, tracker: &mut CopyTracker<'_>) -> Result<(), String> {
+    tracker.check_cancel()?;
     fs::create_dir_all(dst).map_err(|e| format!("Failed to create {}: {e}", dst.display()))?;
     let mut stack = vec![(src.to_path_buf(), dst.to_path_buf())];
 
     while let Some((cur_src, cur_dst)) = stack.pop() {
+        tracker.check_cancel()?;
         let entries = fs::read_dir(&cur_src)
             .map_err(|e| format!("Failed to read {}: {e}", cur_src.display()))?;
         for entry in entries {
+            tracker.check_cancel()?;
             let entry = entry.map_err(|e| e.to_string())?;
             let sp = entry.path();
             let dp = cur_dst.join(entry.file_name());
@@ -789,6 +815,7 @@ pub fn archive_item<F>(
     db_path: &Path,
     source_path: &str,
     target_root_id: &str,
+    cancel: &AtomicBool,
     mut on_progress: F,
 ) -> Result<ArchivedItem, String>
 where
@@ -833,6 +860,10 @@ where
         ));
     }
 
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Archive cancelled".into());
+    }
+
     let (expected_bytes, expected_files, is_dir) = measure_tree(src)?;
     let item_type = if is_dir { "folder" } else { "file" };
     let item_id = make_id("arc");
@@ -866,6 +897,7 @@ where
     }
 
     let mut tracker = CopyTracker {
+        item_id: &item_id,
         op: "archive",
         item_path: source_path,
         total_bytes: expected_bytes,
@@ -873,11 +905,18 @@ where
         bytes_copied: 0,
         files_copied: 0,
         last_emit: Instant::now(),
+        cancel,
         on_progress: &mut on_progress,
     };
     tracker.emit(true);
 
     if let Err(err) = copy_tree_streaming(src, &part_dest, &mut tracker) {
+        let _ = remove_path_if_exists(&part_dest);
+        let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id]);
+        return Err(err);
+    }
+
+    if let Err(err) = tracker.check_cancel() {
         let _ = remove_path_if_exists(&part_dest);
         let _ = conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id]);
         return Err(err);
@@ -947,6 +986,7 @@ pub fn restore_item<F>(
     item_id: &str,
     conflict_mode: RestoreConflictMode,
     custom_dest_dir: Option<&str>,
+    cancel: &AtomicBool,
     mut on_progress: F,
 ) -> Result<RestoreResponse, String>
 where
@@ -1019,6 +1059,7 @@ where
 
     let (expected_bytes, expected_files, _) = measure_tree(&archive_src)?;
     let mut tracker = CopyTracker {
+        item_id,
         op: "restore",
         item_path: &source_path,
         total_bytes: expected_bytes,
@@ -1026,6 +1067,7 @@ where
         bytes_copied: 0,
         files_copied: 0,
         last_emit: Instant::now(),
+        cancel,
         on_progress: &mut on_progress,
     };
     tracker.emit(true);
@@ -1040,6 +1082,10 @@ where
                 .map_err(|e| format!("Failed to create restore parent folder: {e}"))?;
         }
         if let Err(err) = copy_tree_streaming(&archive_src, &part_dest, &mut tracker) {
+            let _ = remove_path_if_exists(&part_dest);
+            return Err(err);
+        }
+        if let Err(err) = tracker.check_cancel() {
             let _ = remove_path_if_exists(&part_dest);
             return Err(err);
         }
@@ -1122,13 +1168,15 @@ mod tests {
         let db = ws.join("spacelens.db");
         let cold = ws.join("cold_drive");
         let src_dir = ws.join("Games").join("FH6");
+        let cancel = AtomicBool::new(false);
         fs::create_dir_all(&cold).unwrap();
         fs::create_dir_all(&src_dir).unwrap();
         fs::write(src_dir.join("pak0.bin"), b"0123456789abcdef").unwrap();
         fs::write(src_dir.join("readme.txt"), b"hello").unwrap();
 
         let tgt = add_target(&db, "Cold NAS", &cold.to_string_lossy()).unwrap();
-        let archived = archive_item(&db, &src_dir.to_string_lossy(), &tgt.id, |_| {}).unwrap();
+        let archived =
+            archive_item(&db, &src_dir.to_string_lossy(), &tgt.id, &cancel, |_| {}).unwrap();
 
         assert!(!src_dir.exists(), "source should be deleted after verify+rename");
         assert!(Path::new(&archived.target_full_path).exists());
@@ -1140,13 +1188,27 @@ mod tests {
         fs::create_dir_all(&src_dir).unwrap();
         fs::write(src_dir.join("extra.txt"), b"keep-on-merge").unwrap();
 
-        let conflict = restore_item(&db, &archived.id, RestoreConflictMode::FailIfExists, None, |_| {})
-            .unwrap();
+        let conflict = restore_item(
+            &db,
+            &archived.id,
+            RestoreConflictMode::FailIfExists,
+            None,
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
         assert!(matches!(conflict, RestoreResponse::Conflict { is_dir: true, .. }));
 
         // Merge should keep extra.txt AND restore pak0.bin + readme.txt, removing archive & DB row
-        let restored = restore_item(&db, &archived.id, RestoreConflictMode::Merge, None, |_| {})
-            .unwrap();
+        let restored = restore_item(
+            &db,
+            &archived.id,
+            RestoreConflictMode::Merge,
+            None,
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
         assert!(matches!(restored, RestoreResponse::Restored { .. }));
         assert!(src_dir.join("pak0.bin").exists());
         assert!(src_dir.join("extra.txt").exists());
@@ -1162,11 +1224,13 @@ mod tests {
         let db = ws.join("spacelens.db");
         let cold = ws.join("cold_drive");
         let src_file = ws.join("clip.mp4");
+        let cancel = AtomicBool::new(false);
         fs::create_dir_all(&cold).unwrap();
         fs::write(&src_file, b"video-data").unwrap();
 
         let tgt = add_target(&db, "Backup HDD", &cold.to_string_lossy()).unwrap();
-        let archived = archive_item(&db, &src_file.to_string_lossy(), &tgt.id, |_| {}).unwrap();
+        let archived =
+            archive_item(&db, &src_file.to_string_lossy(), &tgt.id, &cancel, |_| {}).unwrap();
 
         // Externally delete archived file while target root remains online -> missing
         fs::remove_file(&archived.target_full_path).unwrap();
@@ -1195,6 +1259,7 @@ mod tests {
         let db = ws.join("spacelens.db");
         let root = ws.join("archive_drive");
         let src_file = ws.join("movie.mkv");
+        let cancel = AtomicBool::new(false);
         fs::create_dir_all(&root).unwrap();
         fs::write(&src_file, b"payload").unwrap();
 
@@ -1219,7 +1284,8 @@ mod tests {
         assert!(updated_marker.contains(r#"Renamed \"Vault\""#));
 
         // Archived items must live inside spacelens/
-        let archived = archive_item(&db, &src_file.to_string_lossy(), &tgt.id, |_| {}).unwrap();
+        let archived =
+            archive_item(&db, &src_file.to_string_lossy(), &tgt.id, &cancel, |_| {}).unwrap();
         assert!(archived.target_relative_path.starts_with("spacelens/"));
         assert!(Path::new(&archived.target_full_path).starts_with(&ns_dir));
 
@@ -1228,6 +1294,28 @@ mod tests {
         remove_target(&db, &tgt.id).unwrap();
         assert!(ns_dir.is_dir());
         assert!(readme_path.is_file());
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn cancels_archive_cleanly_leaving_source_intact() {
+        let ws = temp_workspace("cancel");
+        let db = ws.join("spacelens.db");
+        let root = ws.join("archive_drive");
+        let src_file = ws.join("huge.bin");
+        let cancel = AtomicBool::new(false);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&src_file, b"keep-me-safe").unwrap();
+
+        let tgt = add_target(&db, "Backup", &root.to_string_lossy()).unwrap();
+        let res = archive_item(&db, &src_file.to_string_lossy(), &tgt.id, &cancel, |p| {
+            assert!(!p.item_id.is_empty());
+            cancel.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(res.unwrap_err(), "Archive cancelled");
+        assert!(src_file.exists(), "source must remain intact on cancel");
+        assert!(list_archived_items(&db).unwrap().is_empty(), "in_progress row must be removed");
 
         let _ = fs::remove_dir_all(&ws);
     }

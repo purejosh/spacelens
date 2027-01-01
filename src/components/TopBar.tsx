@@ -52,6 +52,7 @@ interface TopBarProps {
   onGoUp: () => void;
   onNavigateBreadcrumb: (nodeId: number) => void;
   onSearchChange: (val: string) => void;
+  onRequestClose?: () => void;
 }
 
 export function TopBar({
@@ -79,6 +80,7 @@ export function TopBar({
   onGoUp,
   onNavigateBreadcrumb,
   onSearchChange,
+  onRequestClose,
 }: TopBarProps) {
   const [driveMenuOpen, setDriveMenuOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
@@ -142,6 +144,10 @@ export function TopBar({
   }
 
   async function handleClose() {
+    if (onRequestClose) {
+      onRequestClose();
+      return;
+    }
     if (!isTauriRuntime()) return;
     const { getCurrentWindow } = await import('@tauri-apps/api/window');
     await getCurrentWindow().close();

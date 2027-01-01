@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +17,7 @@ struct ScanState {
 
 struct ArchiveState {
     db_path: PathBuf,
+    active_transfers: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
 }
 
 #[tauri::command]
@@ -192,13 +194,55 @@ async fn archive_item(
     target_root_id: String,
 ) -> Result<ArchivedItem, String> {
     let db = state.db_path.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        archive::archive_item(&db, &source_path, &target_root_id, |progress: ArchiveProgress| {
-            let _ = app.emit("archive-progress", &progress);
-        })
+    let cancel = Arc::new(AtomicBool::new(false));
+    let registered_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
+    if let Ok(mut map) = state.active_transfers.lock() {
+        map.insert(source_path.clone(), Arc::clone(&cancel));
+    }
+
+    let cancel_worker = Arc::clone(&cancel);
+    let transfers_ref = Arc::clone(&state.active_transfers);
+    let reg_id_worker = Arc::clone(&registered_id);
+    let app_emit = app.clone();
+    let src_for_worker = source_path.clone();
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        archive::archive_item(
+            &db,
+            &src_for_worker,
+            &target_root_id,
+            &cancel_worker,
+            |progress: ArchiveProgress| {
+                if let Ok(mut id_guard) = reg_id_worker.lock() {
+                    if id_guard.is_none() {
+                        *id_guard = Some(progress.item_id.clone());
+                        if let Ok(mut map) = transfers_ref.lock() {
+                            map.insert(progress.item_id.clone(), Arc::clone(&cancel_worker));
+                        }
+                    }
+                }
+                let _ = app_emit.emit("archive-progress", &progress);
+            },
+        )
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    if let Ok(mut map) = state.active_transfers.lock() {
+        if map.get(&source_path).is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+            map.remove(&source_path);
+        }
+        if let Ok(guard) = registered_id.lock() {
+            if let Some(id) = guard.as_ref() {
+                if map.get(id).is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+                    map.remove(id);
+                }
+            }
+        }
+    }
+
+    result
 }
 
 #[tauri::command]
@@ -210,19 +254,47 @@ async fn restore_item(
     custom_dest_dir: Option<String>,
 ) -> Result<RestoreResponse, String> {
     let db = state.db_path.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut map) = state.active_transfers.lock() {
+        map.insert(item_id.clone(), Arc::clone(&cancel));
+    }
+
+    let cancel_worker = Arc::clone(&cancel);
+    let item_id_worker = item_id.clone();
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
         archive::restore_item(
             &db,
-            &item_id,
+            &item_id_worker,
             conflict_mode,
             custom_dest_dir.as_deref(),
+            &cancel_worker,
             |progress: ArchiveProgress| {
                 let _ = app.emit("archive-progress", &progress);
             },
         )
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    if let Ok(mut map) = state.active_transfers.lock() {
+        if map.get(&item_id).is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+            map.remove(&item_id);
+        }
+    }
+
+    result
+}
+
+#[tauri::command]
+fn cancel_archive_transfer(state: State<'_, ArchiveState>, key: String) -> bool {
+    if let Ok(map) = state.active_transfers.lock() {
+        if let Some(flag) = map.get(&key) {
+            flag.store(true, Ordering::Relaxed);
+            return true;
+        }
+    }
+    false
 }
 
 #[tauri::command]
@@ -307,6 +379,7 @@ pub fn run() {
         })
         .manage(ArchiveState {
             db_path: archive::default_db_path(),
+            active_transfers: Arc::new(Mutex::new(HashMap::new())),
         })
         .setup(|app| {
             let handle = app.handle().clone();
@@ -345,6 +418,7 @@ pub fn run() {
             refresh_archive_health,
             archive_item,
             restore_item,
+            cancel_archive_transfer,
             break_archive_association,
             reveal_in_explorer,
             open_external_url,

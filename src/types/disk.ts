@@ -142,6 +142,7 @@ export interface ArchivedItem {
 }
 
 export interface ArchiveProgress {
+  itemId?: string;
   op: 'archive' | 'restore';
   itemPath: string;
   bytesCopied: number;

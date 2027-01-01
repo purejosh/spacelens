@@ -312,7 +312,11 @@ export async function archiveItem(
     const { invoke } = await import('@tauri-apps/api/core');
     const { listen } = await import('@tauri-apps/api/event');
     const unlisten = onProgress
-      ? await listen<ArchiveProgress>('archive-progress', (ev) => onProgress(ev.payload))
+      ? await listen<ArchiveProgress>('archive-progress', (ev) => {
+          if (ev.payload.op === 'archive' && ev.payload.itemPath === sourcePath) {
+            onProgress(ev.payload);
+          }
+        })
       : undefined;
     try {
       return await invoke<ArchivedItem>('archive_item', { sourcePath, targetRootId });
@@ -352,7 +356,14 @@ export async function restoreItem(
     const { invoke } = await import('@tauri-apps/api/core');
     const { listen } = await import('@tauri-apps/api/event');
     const unlisten = onProgress
-      ? await listen<ArchiveProgress>('archive-progress', (ev) => onProgress(ev.payload))
+      ? await listen<ArchiveProgress>('archive-progress', (ev) => {
+          if (
+            ev.payload.op === 'restore' &&
+            (!ev.payload.itemId || ev.payload.itemId === itemId)
+          ) {
+            onProgress(ev.payload);
+          }
+        })
       : undefined;
     try {
       return await invoke<RestoreResponse>('restore_item', {
@@ -374,6 +385,18 @@ export async function restoreItem(
     restoredPath: customDestDir ? `${customDestDir}/${removed.sourcePath.split(/[\\/]/).pop()}` : removed.sourcePath,
     sizeBytes: removed.sizeBytes,
   };
+}
+
+export async function cancelArchiveTransfer(key: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<boolean>('cancel_archive_transfer', { key });
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export async function breakArchiveAssociation(itemId: string): Promise<void> {

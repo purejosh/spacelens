@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, HardDrive, Info, LayoutGrid, Loader2, Unplug, Usb, X, Zap } from 'lucide-react';
+import { AlertTriangle, Check, HardDrive, Info, LayoutGrid, Loader2, Unplug, Usb, X, Zap } from 'lucide-react';
 import type {
   ActiveFilter,
   ArchiveProgress,
@@ -21,6 +21,7 @@ import {
   archiveItem,
   breakArchiveAssociation,
   cancelActiveScan,
+  cancelArchiveTransfer,
   detectFallbackPlatform,
   fetchDrives,
   fetchPlatform,
@@ -56,6 +57,7 @@ import { ContextMenu, type ContextMenuState } from './components/ContextMenu';
 import { ArchivedView } from './components/ArchivedView';
 import { ArchiveSettingsModal } from './components/ArchiveSettingsModal';
 import { SettingsModal } from './components/SettingsModal';
+import { TransfersModal } from './components/TransfersModal';
 import { RestoreConflictDialog } from './components/RestoreConflictDialog';
 import {
   AboutDialog,
@@ -143,10 +145,16 @@ export function App() {
   // Archive & Restore state
   const [archiveTargets, setArchiveTargets] = useState<ArchiveTarget[]>([]);
   const [archivedItems, setArchivedItems] = useState<ArchivedItem[]>([]);
-  const [archiveProgress, setArchiveProgress] = useState<ArchiveProgress | null>(null);
+  const [activeTransfers, setActiveTransfers] = useState<Record<string, ArchiveProgress>>({});
   const [isRefreshingArchive, setIsRefreshingArchive] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [archiveSettingsOpen, setArchiveSettingsOpen] = useState(false);
+  const [transfersOpen, setTransfersOpen] = useState(false);
+  const [pendingArchiveDelete, setPendingArchiveDelete] = useState<{
+    item: ArchivedItem;
+    permanent: boolean;
+  } | null>(null);
+  const [closePromptOpen, setClosePromptOpen] = useState(false);
   const [restoreConflict, setRestoreConflict] = useState<PendingRestoreConflict | null>(null);
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -167,6 +175,8 @@ export function App() {
   const drivesRefreshQueuedRef = useRef(false);
   const activeViewRef = useRef<AppView>('explorer');
   const disconnectedDriveRef = useRef<DisconnectedDriveState | null>(null);
+  const activeTransfersRef = useRef<Record<string, ArchiveProgress>>({});
+  const allowCloseRef = useRef(false);
 
   useEffect(() => {
     scanResultRef.current = scanResult;
@@ -179,6 +189,37 @@ export function App() {
   useEffect(() => {
     disconnectedDriveRef.current = disconnectedDrive;
   }, [disconnectedDrive]);
+
+  useEffect(() => {
+    activeTransfersRef.current = activeTransfers;
+  }, [activeTransfers]);
+
+  // Intercept OS window close (Alt+F4, taskbar close, etc.) while transfers are running.
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
+        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        const win = getCurrentWindow();
+        const un = await win.onCloseRequested((ev) => {
+          if (!allowCloseRef.current && Object.keys(activeTransfersRef.current).length > 0) {
+            ev.preventDefault();
+            setClosePromptOpen(true);
+          }
+        });
+        if (active) unlisten = un;
+        else un();
+      } catch {
+        // ignore outside Tauri window context
+      }
+    })();
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -564,19 +605,32 @@ export function App() {
         showToast('Cannot archive a drive root directory');
         return;
       }
-      setArchiveProgress({
-        op: 'archive',
-        itemPath: path,
-        bytesCopied: 0,
-        totalBytes: node.size,
-        filesCopied: 0,
-        totalFiles: node.files,
-      });
+      const key = `archive:${path}`;
+      let refreshedInProgressRow = false;
+      setActiveTransfers((prev) => ({
+        ...prev,
+        [key]: {
+          op: 'archive',
+          itemPath: path,
+          bytesCopied: 0,
+          totalBytes: node.size,
+          filesCopied: 0,
+          totalFiles: node.files,
+        },
+      }));
       try {
         const created = await archiveItem(
           path,
           targetId,
-          (p) => setArchiveProgress(p),
+          (p) => {
+            setActiveTransfers((prev) => ({ ...prev, [key]: p }));
+            if (!refreshedInProgressRow && p.itemId) {
+              refreshedInProgressRow = true;
+              void listArchivedItems()
+                .then((items) => setArchivedItems(items))
+                .catch(() => {});
+            }
+          },
           { isDir: node.isDir, sizeBytes: node.size, fileCount: node.files },
         );
         pruneTreeAfterRemoval(new Set([node.id]), node.size);
@@ -585,10 +639,15 @@ export function App() {
           `Archived to ${created.targetLabel} · ${formatBytes(node.size)} freed locally`,
         );
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Archive failed');
+        const msg = err instanceof Error ? err.message : 'Archive failed';
+        showToast(msg);
         void loadArchiveState();
       } finally {
-        setArchiveProgress(null);
+        setActiveTransfers((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
       }
     },
     [disconnectedDrive, scanResult, pruneTreeAfterRemoval, loadArchiveState, showToast],
@@ -596,16 +655,23 @@ export function App() {
 
   const runRestore = useCallback(
     async (item: ArchivedItem, mode: RestoreConflictMode, customDestDir?: string) => {
-      setArchiveProgress({
-        op: 'restore',
-        itemPath: item.sourcePath,
-        bytesCopied: 0,
-        totalBytes: item.sizeBytes,
-        filesCopied: 0,
-        totalFiles: item.fileCount,
-      });
+      const key = `restore:${item.id}`;
+      setActiveTransfers((prev) => ({
+        ...prev,
+        [key]: {
+          itemId: item.id,
+          op: 'restore',
+          itemPath: item.sourcePath,
+          bytesCopied: 0,
+          totalBytes: item.sizeBytes,
+          filesCopied: 0,
+          totalFiles: item.fileCount,
+        },
+      }));
       try {
-        const resp = await restoreItem(item.id, mode, customDestDir, (p) => setArchiveProgress(p));
+        const resp = await restoreItem(item.id, mode, customDestDir, (p) => {
+          setActiveTransfers((prev) => ({ ...prev, [key]: p }));
+        });
         if (resp.outcome === 'conflict') {
           setRestoreConflict({
             item,
@@ -620,11 +686,123 @@ export function App() {
         showToast(err instanceof Error ? err.message : 'Restore failed');
         void handleRefreshArchiveHealth();
       } finally {
-        setArchiveProgress(null);
+        setActiveTransfers((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
       }
     },
     [handleRefreshArchiveHealth, showToast],
   );
+
+  const handleCancelTransfer = useCallback(
+    async (item: ArchivedItem) => {
+      const cancelledById = await cancelArchiveTransfer(item.id);
+      const cancelled = cancelledById || (await cancelArchiveTransfer(item.sourcePath));
+      if (cancelled) {
+        showToast('Cancelling transfer — cleaning up partial files…');
+      } else {
+        showToast('No active transfer found for this item');
+      }
+    },
+    [showToast],
+  );
+
+  const handleCancelOneProgress = useCallback(
+    async (p: ArchiveProgress) => {
+      const cancelled =
+        (p.itemId ? await cancelArchiveTransfer(p.itemId) : false) ||
+        (await cancelArchiveTransfer(p.itemPath));
+      if (cancelled) {
+        showToast('Cancelling transfer — cleaning up partial files…');
+      } else {
+        showToast('Transfer already finishing or not found');
+      }
+    },
+    [showToast],
+  );
+
+  const handleCancelAllTransfers = useCallback(async () => {
+    const entries = Object.values(activeTransfersRef.current);
+    let any = false;
+    for (const p of entries) {
+      const ok =
+        (p.itemId ? await cancelArchiveTransfer(p.itemId) : false) ||
+        (await cancelArchiveTransfer(p.itemPath));
+      if (ok) any = true;
+    }
+    if (any) {
+      showToast('Cancelling active transfers — cleaning up partial files…');
+    }
+  }, [showToast]);
+
+  const handleDeleteArchive = useCallback((item: ArchivedItem) => {
+    setPendingArchiveDelete({ item, permanent: false });
+  }, []);
+
+  const executePendingArchiveDelete = useCallback(async () => {
+    if (!pendingArchiveDelete) return;
+    const req = pendingArchiveDelete;
+    setPendingArchiveDelete(null);
+
+    const results = req.permanent
+      ? await permanentlyDeleteItems([req.item.targetFullPath])
+      : await trashItems([req.item.targetFullPath]);
+    const res = results[0];
+
+    if (!res) {
+      showToast('Failed to delete archived item');
+      return;
+    }
+    if (!req.permanent && res.trashUnavailable) {
+      setPendingArchiveDelete({ item: req.item, permanent: true });
+      return;
+    }
+    if (!res.ok) {
+      showToast(res.error ?? 'Failed to delete archived item');
+      return;
+    }
+
+    try {
+      await breakArchiveAssociation(req.item.id);
+      setArchivedItems((prev) => prev.filter((i) => i.id !== req.item.id));
+      const bin = platform === 'windows' ? 'Recycle Bin' : 'Trash';
+      const verb = req.permanent ? 'Permanently deleted archive' : `Moved archive to ${bin}`;
+      showToast(`${verb} · ${formatBytes(req.item.sizeBytes)} freed`);
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? `Deleted files, but failed to clear tracking record: ${err.message}`
+          : 'Deleted files, but failed to clear tracking record',
+      );
+      void handleRefreshArchiveHealth();
+    }
+  }, [pendingArchiveDelete, platform, handleRefreshArchiveHealth, showToast]);
+
+  const handleRequestClose = useCallback(() => {
+    if (Object.keys(activeTransfersRef.current).length > 0) {
+      setClosePromptOpen(true);
+      return;
+    }
+    if (!isTauriRuntime()) return;
+    void (async () => {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      allowCloseRef.current = true;
+      await getCurrentWindow().close();
+    })();
+  }, []);
+
+  const handleCancelAndClose = useCallback(async () => {
+    setClosePromptOpen(false);
+    await handleCancelAllTransfers();
+    // Give streaming workers a brief moment to remove .spacelens_part and in_progress rows.
+    await new Promise((r) => window.setTimeout(r, 450));
+    if (!isTauriRuntime()) return;
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    allowCloseRef.current = true;
+    await getCurrentWindow().close();
+  }, [handleCancelAllTransfers]);
 
   const handleBreakAssociation = useCallback(
     async (item: ArchivedItem) => {
@@ -771,10 +949,13 @@ export function App() {
 
       if (
         pendingDelete ||
+        pendingArchiveDelete ||
         deleteErrors ||
         aboutOpen ||
         settingsOpen ||
         archiveSettingsOpen ||
+        transfersOpen ||
+        closePromptOpen ||
         restoreConflict
       ) {
         return;
@@ -831,16 +1012,19 @@ export function App() {
     aboutOpen,
     activeFilter,
     archiveSettingsOpen,
+    closePromptOpen,
     contextMenu,
     deleteErrors,
     handleGoBack,
     handleGoForward,
     handleGoUp,
+    pendingArchiveDelete,
     pendingDelete,
     requestDeleteSelection,
     restoreConflict,
     searchText,
     settingsOpen,
+    transfersOpen,
   ]);
 
   // Global Mouse Back (button 3) / Forward (button 4) navigation
@@ -956,10 +1140,24 @@ export function App() {
   const isZoomed = Boolean(scanResult && zoomNode && zoomNode.id !== scanResult.root.id);
   const canGoUp = Boolean(zoomNode && treeIndex && treeIndex.parentById.has(zoomNode.id));
 
-  const archivePct =
-    archiveProgress && archiveProgress.totalBytes > 0
-      ? Math.min(100, Math.round((archiveProgress.bytesCopied / archiveProgress.totalBytes) * 100))
-      : 0;
+  const transferSummary = useMemo(() => {
+    const list = Object.values(activeTransfers);
+    if (list.length === 0) return null;
+    let bytesCopied = 0;
+    let totalBytes = 0;
+    let hasArchive = false;
+    let hasRestore = false;
+    for (const p of list) {
+      bytesCopied += p.bytesCopied;
+      totalBytes += p.totalBytes;
+      if (p.op === 'archive') hasArchive = true;
+      else hasRestore = true;
+    }
+    const percent = totalBytes > 0 ? Math.min(100, Math.round((bytesCopied / totalBytes) * 100)) : 0;
+    const baseLabel = hasArchive && hasRestore ? 'Transferring' : hasArchive ? 'Archiving' : 'Restoring';
+    const label = list.length > 1 ? `${baseLabel} (${list.length})…` : `${baseLabel}…`;
+    return { count: list.length, bytesCopied, totalBytes, percent, label };
+  }, [activeTransfers]);
 
   return (
     <div className="app-shell">
@@ -991,6 +1189,7 @@ export function App() {
         onGoUp={handleGoUp}
         onNavigateBreadcrumb={navigateToFolder}
         onSearchChange={handleSearchChange}
+        onRequestClose={handleRequestClose}
       />
 
       {activeView === 'explorer' && scanResult && zoomNode && (
@@ -1048,10 +1247,14 @@ export function App() {
           <ArchivedView
             items={archivedItems}
             targets={archiveTargets}
+            activeTransfers={activeTransfers}
             isRefreshing={isRefreshingArchive}
             onRefreshHealth={() => void handleRefreshArchiveHealth()}
             onOpenSettings={() => setArchiveSettingsOpen(true)}
+            onOpenTransfers={() => setTransfersOpen(true)}
             onRestore={(item) => void runRestore(item, 'fail_if_exists')}
+            onDeleteArchive={handleDeleteArchive}
+            onCancelTransfer={(item) => void handleCancelTransfer(item)}
             onBreakAssociation={(item) => void handleBreakAssociation(item)}
             onCopyPath={(p) => void handleCopyPath(p)}
           />
@@ -1170,16 +1373,24 @@ export function App() {
 
       <footer className="status-bar">
         <div className="status-left">
-          {archiveProgress ? (
-            <span className="scan-pill" role="status" aria-live="polite">
+          {transferSummary ? (
+            <button
+              id="open-transfers-btn"
+              type="button"
+              className="scan-pill clickable"
+              role="status"
+              aria-live="polite"
+              title="Click to view active transfers"
+              onClick={() => setTransfersOpen(true)}
+            >
               <Loader2 size={11} className="spin" />
               <span>
-                {archiveProgress.op === 'archive' ? 'Archiving…' : 'Restoring…'} {archivePct}%
+                {transferSummary.label} {transferSummary.percent}%
               </span>
               <span className="mono">
-                {formatBytes(archiveProgress.bytesCopied)} / {formatBytes(archiveProgress.totalBytes)}
+                {formatBytes(transferSummary.bytesCopied)} / {formatBytes(transferSummary.totalBytes)}
               </span>
-            </span>
+            </button>
           ) : isScanning ? (
             <span className="scan-pill" role="status" aria-live="polite">
               <Loader2 size={11} className="spin" />
@@ -1329,6 +1540,75 @@ export function App() {
           failures={deleteErrors.failures}
           onClose={() => setDeleteErrors(null)}
         />
+      )}
+
+      {transfersOpen && (
+        <TransfersModal
+          activeTransfers={activeTransfers}
+          archivedItems={archivedItems}
+          onCancelOne={(p) => void handleCancelOneProgress(p)}
+          onCancelAll={() => void handleCancelAllTransfers()}
+          onClose={() => setTransfersOpen(false)}
+        />
+      )}
+
+      {pendingArchiveDelete && (
+        <DeleteConfirmDialog
+          itemCount={1}
+          totalBytes={pendingArchiveDelete.item.sizeBytes}
+          permanent={pendingArchiveDelete.permanent}
+          platform={platform}
+          onCancel={() => setPendingArchiveDelete(null)}
+          onConfirm={() => void executePendingArchiveDelete()}
+        />
+      )}
+
+      {closePromptOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="close-transfer-title"
+          onClick={() => setClosePromptOpen(false)}
+        >
+          <div className="modal-card glass-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="modal-icon danger">
+                <AlertTriangle size={18} />
+              </div>
+              <div className="modal-title-group">
+                <h2 id="close-transfer-title" className="modal-title">
+                  Transfer in progress
+                </h2>
+                <p className="modal-desc">
+                  You&apos;re transferring data right now (
+                  {transferSummary
+                    ? `${transferSummary.count} item${transferSummary.count === 1 ? '' : 's'}, ${transferSummary.percent}% complete`
+                    : 'active job'}
+                  ). Closing SpaceLens will cancel active transfers and clean up partial files. Your
+                  original source files will remain safe.
+                </p>
+              </div>
+            </div>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="modal-btn secondary"
+                onClick={() => setClosePromptOpen(false)}
+                autoFocus
+              >
+                Keep Running
+              </button>
+              <button
+                type="button"
+                className="modal-btn danger"
+                onClick={() => void handleCancelAndClose()}
+              >
+                Cancel &amp; Close
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {aboutOpen && (
