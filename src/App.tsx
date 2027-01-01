@@ -183,13 +183,13 @@ export function App() {
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 8000);
   }, []);
 
-  // Auto-dismiss the bottom-right "New drive detected" toast after 3 seconds (paused while hovering).
+  // Auto-dismiss the bottom-right "New drive detected" toast after 8 seconds (paused while hovering).
   useEffect(() => {
     if (!driveToast || driveToastPaused) return;
-    driveToastTimerRef.current = window.setTimeout(() => setDriveToast(null), 3000);
+    driveToastTimerRef.current = window.setTimeout(() => setDriveToast(null), 8000);
     return () => {
       if (driveToastTimerRef.current) {
         window.clearTimeout(driveToastTimerRef.current);
@@ -1224,14 +1224,17 @@ export function App() {
         </div>
 
         {theme === 'cyberpunk' && (
-          <div className="cyber-status-center" aria-hidden="true">
-            <span className="cyber-hatch" />
-            <span className="cyber-brand-jp">
-              <span className="cyber-slash">//</span>
+          <div className="cyber-status-center">
+            <span className="cyber-hatch" aria-hidden="true" />
+            <span className="cyber-brand-jp" tabIndex={0} aria-label="スペースレンズ — It says SpaceLens, choom!">
+              <span className="cyber-slash" aria-hidden="true">//</span>
               スペースレンズ
-              <span className="cyber-slash">//</span>
+              <span className="cyber-slash" aria-hidden="true">//</span>
+              <span className="cyber-jp-tooltip" role="tooltip">
+                It says SpaceLens, choom!
+              </span>
             </span>
-            <span className="cyber-hatch" />
+            <span className="cyber-hatch" aria-hidden="true" />
           </div>
         )}
 

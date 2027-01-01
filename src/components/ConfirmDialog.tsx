@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
-import { AlertTriangle, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Bug, Code2, ExternalLink, Globe, Trash2, X } from 'lucide-react';
 import type { DeleteItemResult, ThemeMode } from '../types/disk';
-import type { AppPlatform } from '../lib/backend';
+import { openExternalUrl, type AppPlatform } from '../lib/backend';
 import { formatBytes } from '../lib/categories';
 
 function trashName(platform: AppPlatform): string {
@@ -184,7 +184,7 @@ export function AboutDialog({ theme, platform, onClose }: AboutDialogProps) {
           </svg>
           <div className="modal-title-group" style={{ flex: 1 }}>
             <h2 id="about-title" className="modal-title">SpaceLens</h2>
-            <p className="modal-desc mono">Version 0.4.0 · app.spacelens.diskanalyzer</p>
+            <p className="modal-desc mono">Version 0.4.1 · app.spacelens.diskanalyzer</p>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close about dialog">
             <X size={15} />
@@ -219,6 +219,39 @@ export function AboutDialog({ theme, platform, onClose }: AboutDialogProps) {
             Windows accent sync), frameless window controls, and mouse Back/Forward navigation.
           </li>
         </ul>
+
+        <div className="about-links" aria-label="Project links">
+          <button
+            type="button"
+            className="about-link-btn"
+            onClick={() => void openExternalUrl('https://purejosh.net')}
+            title="https://purejosh.net"
+          >
+            <Globe size={13} />
+            <span>purejosh.net</span>
+            <ExternalLink size={11} opacity={0.6} />
+          </button>
+          <button
+            type="button"
+            className="about-link-btn"
+            onClick={() => void openExternalUrl('https://github.com/purejosh/spacelens')}
+            title="https://github.com/purejosh/spacelens"
+          >
+            <Code2 size={13} />
+            <span>GitHub Repo</span>
+            <ExternalLink size={11} opacity={0.6} />
+          </button>
+          <button
+            type="button"
+            className="about-link-btn"
+            onClick={() => void openExternalUrl('https://github.com/purejosh/spacelens/issues')}
+            title="https://github.com/purejosh/spacelens/issues"
+          >
+            <Bug size={13} />
+            <span>Report an Issue</span>
+            <ExternalLink size={11} opacity={0.6} />
+          </button>
+        </div>
 
         <div className="about-meta">
           <span>Copyright &copy; 2027 purejosh. All rights reserved.</span>

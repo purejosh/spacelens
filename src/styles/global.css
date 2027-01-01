@@ -1287,7 +1287,7 @@ button {
 
 .toast {
   position: fixed;
-  bottom: 36px;
+  bottom: 44px;
   left: 50%;
   transform: translateX(-50%);
   display: inline-flex;
@@ -2141,7 +2141,8 @@ button {
 }
 
 /* Re-apply clean outer breathing room below the flush top bar */
-.app-shell > .summary-strip {
+.app-shell > .summary-strip,
+.app-shell > .disconnect-banner {
   margin: 8px 12px 0;
 }
 
@@ -2150,8 +2151,8 @@ button {
 }
 
 .app-shell > .status-bar {
-  padding: 4px 16px 6px;
-  height: 30px;
+  padding: 0 16px;
+  height: 34px;
 }
 
 /* ===========================
@@ -2342,10 +2343,8 @@ button {
   box-shadow: 0 0 8px -1px currentColor;
 }
 
-/* Status bar with hatch filler lines and glowing Japanese brand mark */
+/* Status bar with hatch filler lines and glowing Japanese brand mark (same height as Light/Dark) */
 [data-theme='cyberpunk'] .status-bar {
-  height: 26px;
-  padding: 0 10px;
   background: rgba(8, 12, 20, 0.94);
   border-top: 1px solid rgba(45, 212, 228, 0.3);
 }
@@ -2362,14 +2361,14 @@ button {
   max-width: 46vw;
   margin: 0 12px;
   min-width: 140px;
-  pointer-events: none;
   user-select: none;
 }
 
 .cyber-hatch {
   flex: 1;
-  height: 6px;
-  opacity: 0.55;
+  height: 7px;
+  opacity: 0.58;
+  pointer-events: none;
   background: repeating-linear-gradient(
     -55deg,
     rgba(45, 212, 228, 0.38) 0px,
@@ -2382,15 +2381,48 @@ button {
 }
 
 .cyber-brand-jp {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  padding: 2px 4px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.14em;
   color: #ffe600;
   text-shadow: 0 0 10px rgba(255, 230, 0, 0.45);
   white-space: nowrap;
+  cursor: help;
+  outline: none;
+}
+
+.cyber-jp-tooltip {
+  position: absolute;
+  bottom: calc(100% + 9px);
+  left: 50%;
+  transform: translateX(-50%) translateY(4px);
+  padding: 5px 10px;
+  border-radius: 3px;
+  background: rgba(10, 15, 24, 0.96);
+  border: 1px solid rgba(255, 230, 0, 0.65);
+  box-shadow: 0 10px 28px -8px rgba(0, 0, 0, 0.9), 0 0 14px -4px rgba(255, 230, 0, 0.32);
+  color: #ffe600;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-shadow: none;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease, transform 150ms var(--ease-spring);
+  z-index: 320;
+}
+
+.cyber-brand-jp:hover .cyber-jp-tooltip,
+.cyber-brand-jp:focus-visible .cyber-jp-tooltip {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
 }
 
 .cyber-slash {
@@ -2418,10 +2450,8 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 14px;
   padding: 8px 14px;
-  margin-bottom: 10px;
-  border-radius: var(--radius-md);
   border-color: rgba(245, 158, 11, 0.34);
   background:
     linear-gradient(90deg, rgba(245, 158, 11, 0.12), rgba(245, 158, 11, 0.04)),
@@ -2464,7 +2494,7 @@ button {
 .drive-toast {
   position: fixed;
   right: 14px;
-  bottom: 38px;
+  bottom: 44px;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -2555,22 +2585,22 @@ button {
 }
 
 [data-theme='cyberpunk'] .disconnect-banner {
-  border-radius: 4px;
-  border-color: rgba(255, 42, 95, 0.5);
+  border-radius: 6px;
+  border-color: rgba(255, 69, 110, 0.52);
   background:
-    linear-gradient(90deg, rgba(255, 42, 95, 0.16), rgba(0, 240, 255, 0.04)),
+    linear-gradient(90deg, rgba(255, 69, 110, 0.16), rgba(32, 224, 239, 0.04)),
     var(--glass-bg);
 }
 
 [data-theme='cyberpunk'] .disconnect-banner-icon {
-  color: #ff2a5f;
+  color: #ff456e;
 }
 
 [data-theme='cyberpunk'] .disconnect-switch-btn {
-  border-radius: 2px;
-  border-color: rgba(252, 238, 10, 0.5);
-  background: rgba(252, 238, 10, 0.12);
-  color: #fcee0a;
+  border-radius: 3px;
+  border-color: rgba(255, 230, 0, 0.5);
+  background: rgba(255, 230, 0, 0.12);
+  color: #ffe600;
 }
 
 [data-theme='cyberpunk'] .drive-toast {
@@ -2665,6 +2695,34 @@ button {
   font-weight: 600;
 }
 
+.about-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.about-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg-subtle);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.about-link-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+
 .about-meta {
   display: flex;
   flex-direction: column;
@@ -2679,8 +2737,9 @@ button {
   border-radius: 4px;
 }
 
-[data-theme='cyberpunk'] .search-chip {
-  border-radius: 2px;
+[data-theme='cyberpunk'] .search-chip,
+[data-theme='cyberpunk'] .about-link-btn {
+  border-radius: 3px;
 }
 
 

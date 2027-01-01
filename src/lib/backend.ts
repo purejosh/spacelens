@@ -386,3 +386,17 @@ export async function breakArchiveAssociation(itemId: string): Promise<void> {
   if (idx >= 0) PREVIEW_ARCHIVED.splice(idx, 1);
 }
 
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!url.startsWith('https://') && !url.startsWith('http://')) return;
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('open_external_url', { url });
+      return;
+    } catch {
+      // fall through to window.open
+    }
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
