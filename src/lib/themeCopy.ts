@@ -40,7 +40,7 @@ const STANDARD_COPY: ThemeCopy = {
   archiveTitle: 'Archive',
   scan: 'Scan',
   scanning: 'Scanning…',
-  searchPlaceholder: 'Search, *.iso, >1gb…',
+  searchPlaceholder: 'Search (*.iso, >1gb)',
   activeTransfers: 'Active Transfers',
   archiveTo: 'Archive to',
   restore: 'Restore',
@@ -66,40 +66,6 @@ const STANDARD_COPY: ThemeCopy = {
   deckStamp: null,
 };
 
-const EDGERUNNER_COPY: ThemeCopy = {
-  themeLabel: 'Edgerunner',
-  explorerTab: 'Deck',
-  archivedTab: 'Cold Stash',
-  archiveTitle: 'Cold Stash',
-  scan: 'Ping',
-  scanning: 'Sweeping…',
-  searchPlaceholder: 'Scan payloads (*.iso, >1gb, ext:pak)…',
-  activeTransfers: 'Active Uplinks',
-  archiveTo: 'Stash to',
-  restore: 'Pull Back',
-  statusTransferring: 'Streaming [TX]',
-  statusInterrupted: 'Link Severed',
-  statusHealthy: 'Verified',
-  statusOffline: 'Link Severed',
-  statusMissing: 'Missing',
-  pause: 'Hold',
-  resume: 'Re-link',
-  pausing: 'Holding…',
-  cancelling: 'Severing…',
-  cancel: 'Abort',
-  newDriveTitle: 'New shard slotted',
-  disconnectBanner: 'Link severed // viewing cached image [OFFLINE]',
-  deleteTitle: (count, size) =>
-    count === 1 ? `Wipe payload (${size})?` : `Zero ${count} payloads (${size})?`,
-  deleteConfirmBtn: (permanent) => (permanent ? 'Wipe Permanently' : 'Zero'),
-  noSearchResults: '0x00 RETURN // NO PAYLOADS',
-  targetsBtn: 'Cache Nodes',
-  targetsTitle: 'Cache Nodes // Stashes',
-  settingsTitle: 'Deck Config // REV 2.77',
-  settingsSubtitle: 'KIROSHI OPTICS // MK.3 — HUD & display calibration.',
-  deckStamp: 'DECK-OS // 2077.4',
-};
-
-export function getThemeCopy(theme: ThemeMode): ThemeCopy {
-  return theme === 'cyberpunk' ? EDGERUNNER_COPY : STANDARD_COPY;
+export function getThemeCopy(_theme: ThemeMode): ThemeCopy {
+  return STANDARD_COPY;
 }

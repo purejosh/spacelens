@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Archive, ArrowLeftRight, Pause, Play, RotateCcw, Trash2, X } from 'lucide-react';
 import type { ArchiveProgress, ArchivedItem } from '../types/disk';
 import { formatBytes, formatCount, formatSpeed } from '../lib/categories';
@@ -31,6 +31,10 @@ export function TransfersModal({
   onDiscardInterrupted,
   onClose,
 }: TransfersModalProps) {
+  const [now, setNow] = useState(() => Date.now());
+  const entries = Object.entries(activeTransfers);
+  const anyStopping = entries.some(([, p]) => Boolean(p.stopping));
+
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose();
@@ -39,7 +43,12 @@ export function TransfersModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const entries = Object.entries(activeTransfers);
+  useEffect(() => {
+    if (!anyStopping) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [anyStopping]);
+
   const activeIds = new Set(entries.map(([, p]) => p.itemId).filter(Boolean));
   const interruptedItems = archivedItems.filter(
     (i) => i.status === 'interrupted' && !activeIds.has(i.id),
@@ -152,7 +161,14 @@ export function TransfersModal({
                       </span>
                       {p.stopping ? (
                         <span className="transfer-speed">
-                          · {p.stopping === 'pausing' ? copy.pausing : copy.cancelling}
+                          ·{' '}
+                          {p.stopping === 'pausing'
+                            ? p.stoppingAt && now - p.stoppingAt >= 3000
+                              ? 'Waiting for target cache to flush…'
+                              : copy.pausing
+                            : p.stoppingAt && now - p.stoppingAt >= 3000
+                              ? 'Waiting for target cleanup…'
+                              : copy.cancelling}
                         </span>
                       ) : p.bytesPerSec && p.bytesPerSec > 0 ? (
                         <span className="transfer-speed">· {formatSpeed(p.bytesPerSec)}</span>

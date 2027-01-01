@@ -9,6 +9,7 @@ pub enum FileCategory {
     App,
     Audio,
     Archive,
+    Model,
     Document,
     System,
     Other,

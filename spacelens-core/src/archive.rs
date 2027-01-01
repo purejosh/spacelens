@@ -170,6 +170,7 @@ pub fn open_db(db_path: &Path) -> Result<Connection, String> {
     }
     let conn =
         Connection::open(db_path).map_err(|e| format!("Failed to open SpaceLens database: {e}"))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA foreign_keys = ON;
@@ -1250,6 +1251,7 @@ fn copy_file_resumable(
         }
     };
 
+    const WRITE_SLICE_SIZE: usize = 256 * 1024;
     let mut buf = vec![0u8; COPY_BUF_SIZE];
 
     loop {
@@ -1258,11 +1260,12 @@ fn copy_file_resumable(
                 // Truncating to 0 lets SMB clients discard unflushed dirty writes before unlink.
                 let _ = writer.set_len(0);
                 drop(writer);
+                drop(reader);
             } else if tracker.is_paused() {
-                // Flush userspace buffer without stalling on SMB sync_all or tail read-back;
+                // Drop handles immediately without stalling on sync_all or tail read-back;
                 // resume always verifies head+tail SHA-256 directly between source and partial file.
-                let _ = writer.flush();
                 drop(writer);
+                drop(reader);
                 if let Some(ctx) = resume_ctx.as_deref_mut() {
                     ctx.paused_tail_hex = None;
                     ctx.save_progress(tracker.bytes_copied, tracker.files_copied, None);
@@ -1277,16 +1280,37 @@ fn copy_file_resumable(
         if n == 0 {
             break;
         }
-        writer
-            .write_all(&buf[..n])
-            .map_err(|e| format!("Write error on {}: {e}", dst.display()))?;
-        tracker.bytes_copied += n as u64;
-        if let Some(ctx) = resume_ctx.as_deref_mut() {
-            if ctx.last_db_save.elapsed().as_millis() >= CHECKPOINT_INTERVAL_MS {
-                ctx.save_progress(tracker.bytes_copied, tracker.files_copied, None);
+        let mut written = 0usize;
+        while written < n {
+            if let Err(err) = tracker.check_cancel() {
+                if tracker.is_cancelled() {
+                    let _ = writer.set_len(0);
+                    drop(writer);
+                    drop(reader);
+                } else if tracker.is_paused() {
+                    drop(writer);
+                    drop(reader);
+                    if let Some(ctx) = resume_ctx.as_deref_mut() {
+                        ctx.paused_tail_hex = None;
+                        ctx.save_progress(tracker.bytes_copied, tracker.files_copied, None);
+                    }
+                }
+                return Err(err);
             }
+            let end = (written + WRITE_SLICE_SIZE).min(n);
+            writer
+                .write_all(&buf[written..end])
+                .map_err(|e| format!("Write error on {}: {e}", dst.display()))?;
+            let delta = (end - written) as u64;
+            written = end;
+            tracker.bytes_copied += delta;
+            if let Some(ctx) = resume_ctx.as_deref_mut() {
+                if ctx.last_db_save.elapsed().as_millis() >= CHECKPOINT_INTERVAL_MS {
+                    ctx.save_progress(tracker.bytes_copied, tracker.files_copied, None);
+                }
+            }
+            tracker.emit(false);
         }
-        tracker.emit(false);
     }
 
     writer

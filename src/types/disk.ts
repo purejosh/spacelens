@@ -5,6 +5,7 @@ export type FileCategory =
   | 'app'
   | 'audio'
   | 'archive'
+  | 'model'
   | 'document'
   | 'system'
   | 'other';
@@ -153,6 +154,7 @@ export interface ArchiveProgress {
   bytesPerSec?: number;
   resumedFromBytes?: number;
   stopping?: 'pausing' | 'cancelling';
+  stoppingAt?: number;
 }
 
 export type RestoreConflictMode =

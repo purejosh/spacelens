@@ -74,6 +74,7 @@
   --cat-app: #5a72b5;
   --cat-audio: #2a9d8f;
   --cat-archive: #9c6282;
+  --cat-model: #7c5cc4;
   --cat-document: #52946b;
   --cat-system: #748094;
   --cat-other: #8f969f;
@@ -139,6 +140,7 @@
   --cat-app: #7c95d1;
   --cat-audio: #48b8aa;
   --cat-archive: #b982a0;
+  --cat-model: #9d82e0;
   --cat-document: #6ab084;
   --cat-system: #8a97ab;
   --cat-other: #8f9aa8;
@@ -202,6 +204,7 @@
   --cat-other: #d4a259;
   --cat-app: #8b74ff;
   --cat-archive: #e64c6b;
+  --cat-model: #c964ff;
   --cat-document: #42e698;
   --cat-code: #5ca2ff;
   --cat-image: #ffe033;

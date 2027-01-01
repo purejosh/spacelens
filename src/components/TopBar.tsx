@@ -411,7 +411,7 @@ export function TopBar({
               type="text"
               value={searchText}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder={copy?.searchPlaceholder ?? 'Search, *.iso, >1gb…'}
+              placeholder={copy?.searchPlaceholder ?? 'Search (*.iso, >1gb)'}
               aria-label="Search files"
             />
             {searchText ? (

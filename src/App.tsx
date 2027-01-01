@@ -705,7 +705,7 @@ export function App() {
             setActiveTransfers((prev) => ({
             ...prev,
             [key]: prev[key]?.stopping
-              ? { ...p, stopping: prev[key].stopping, bytesPerSec: 0 }
+              ? { ...p, stopping: prev[key].stopping, stoppingAt: prev[key].stoppingAt, bytesPerSec: 0 }
               : p,
           }));
             if (!refreshedInProgressRow && p.itemId) {
@@ -759,7 +759,7 @@ export function App() {
           setActiveTransfers((prev) => ({
             ...prev,
             [key]: prev[key]?.stopping
-              ? { ...p, stopping: prev[key].stopping, bytesPerSec: 0 }
+              ? { ...p, stopping: prev[key].stopping, stoppingAt: prev[key].stoppingAt, bytesPerSec: 0 }
               : p,
           }));
         });
@@ -789,12 +789,13 @@ export function App() {
 
   const markTransferStopping = useCallback(
     (itemId: string | undefined, itemPath: string | undefined, stopping: 'pausing' | 'cancelling') => {
+      const stoppingAt = Date.now();
       setActiveTransfers((prev) => {
         let changed = false;
         const next: Record<string, ArchiveProgress> = { ...prev };
         for (const [k, v] of Object.entries(prev)) {
           if ((itemId && v.itemId === itemId) || (itemPath && v.itemPath === itemPath)) {
-            next[k] = { ...v, stopping, bytesPerSec: 0 };
+            next[k] = { ...v, stopping, stoppingAt: v.stoppingAt ?? stoppingAt, bytesPerSec: 0 };
             changed = true;
           }
         }
@@ -917,7 +918,7 @@ export function App() {
           setActiveTransfers((prev) => ({
             ...prev,
             [key]: prev[key]?.stopping
-              ? { ...p, stopping: prev[key].stopping, bytesPerSec: 0 }
+              ? { ...p, stopping: prev[key].stopping, stoppingAt: prev[key].stoppingAt, bytesPerSec: 0 }
               : p,
           }));
         });
