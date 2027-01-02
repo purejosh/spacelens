@@ -5,6 +5,7 @@ use crate::categories::{classify_extension, extract_extension};
 use crate::models::{
     DiskNode, DriveInfo, ExtensionStat, FileCategory, FlatFileEntry, RawEntry, ScanMode, ScanResult,
 };
+use crate::protected::is_ntfs_internal_name;
 
 /// Reconstruct a hierarchical [`ScanResult`] from flat [`RawEntry`] items in O(n).
 pub fn build_scan_result(
@@ -51,6 +52,8 @@ fn build_scan_result_inner(
     max_children_per_dir: usize,
     max_depth: usize,
 ) -> ScanResult {
+    use std::collections::HashSet;
+
     let mut children_map: HashMap<u64, Vec<usize>> = HashMap::new();
     let mut record_to_idx: HashMap<u64, usize> = HashMap::with_capacity(entries.len());
 
@@ -58,8 +61,42 @@ fn build_scan_result_inner(
         record_to_idx.insert(entry.record_id, idx);
     }
 
+    // Mark internal NTFS metadata nodes ($Extend, $RmMetadata, $Deleted, $MFT, etc.)
+    // and propagate down to every descendant so nothing leaks back onto root.
+    let mut hidden_ids: HashSet<u64> = HashSet::new();
+    for entry in &entries {
+        if entry.record_id == root_record_id {
+            continue;
+        }
+        let is_reserved_mft = mode == ScanMode::Mft && entry.record_id < 24;
+        if is_reserved_mft || is_ntfs_internal_name(&entry.name) {
+            hidden_ids.insert(entry.record_id);
+        }
+    }
+    if mode == ScanMode::Mft {
+        for entry in &entries {
+            if entry.parent_id < 24 && entry.parent_id != root_record_id {
+                hidden_ids.insert(entry.record_id);
+            }
+        }
+    }
+    if !hidden_ids.is_empty() {
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for entry in &entries {
+                if hidden_ids.contains(&entry.parent_id) && hidden_ids.insert(entry.record_id) {
+                    changed = true;
+                }
+            }
+        }
+    }
+
     for (idx, entry) in entries.iter().enumerate() {
-        if entry.record_id == root_record_id || entry.parent_id == entry.record_id {
+        if entry.record_id == root_record_id
+            || entry.parent_id == entry.record_id
+            || hidden_ids.contains(&entry.record_id)
+        {
             continue;
         }
         let parent = if record_to_idx.contains_key(&entry.parent_id) {
@@ -307,7 +344,7 @@ mod tests {
         };
         let entries = vec![
             RawEntry {
-                record_id: 10,
+                record_id: 100,
                 parent_id: 5,
                 name: "Videos".into(),
                 is_dir: true,
@@ -316,8 +353,8 @@ mod tests {
                 modified: 100,
             },
             RawEntry {
-                record_id: 11,
-                parent_id: 10,
+                record_id: 101,
+                parent_id: 100,
                 name: "trip.mp4".into(),
                 is_dir: false,
                 size: 400,
@@ -325,7 +362,7 @@ mod tests {
                 modified: 200,
             },
             RawEntry {
-                record_id: 12,
+                record_id: 102,
                 parent_id: 5,
                 name: "notes.md".into(),
                 is_dir: false,
@@ -342,5 +379,112 @@ mod tests {
         assert_eq!(res.extensions[0].ext, "mp4");
         assert_eq!(res.extensions[0].category, FileCategory::Video);
         assert_eq!(res.top_files[0].name, "trip.mp4");
+    }
+
+    #[test]
+    fn prunes_ntfs_metadata_subtrees_keeps_recycle_bin_and_svi() {
+        let drive = DriveInfo {
+            id: "test".into(),
+            path: "C:\\".into(),
+            label: "Windows".into(),
+            fs_type: "NTFS".into(),
+            total_bytes: 10_000,
+            used_bytes: 2_000,
+            free_bytes: 8_000,
+            supports_mft: true,
+            is_removable: false,
+            drive_kind: "NVMe SSD".into(),
+            volume_serial: None,
+        };
+        let entries = vec![
+            RawEntry {
+                record_id: 11,
+                parent_id: 5,
+                name: "$Extend".into(),
+                is_dir: true,
+                size: 0,
+                allocated: 0,
+                modified: 100,
+            },
+            RawEntry {
+                record_id: 26,
+                parent_id: 11,
+                name: "$RmMetadata".into(),
+                is_dir: true,
+                size: 0,
+                allocated: 0,
+                modified: 100,
+            },
+            RawEntry {
+                record_id: 27,
+                parent_id: 26,
+                name: "$TxfLogContainer0001".into(),
+                is_dir: false,
+                size: 1024,
+                allocated: 4096,
+                modified: 100,
+            },
+            RawEntry {
+                record_id: 28,
+                parent_id: 11,
+                name: "$Deleted".into(),
+                is_dir: true,
+                size: 0,
+                allocated: 0,
+                modified: 100,
+            },
+            RawEntry {
+                record_id: 29,
+                parent_id: 28,
+                name: "orphan.tmp".into(),
+                is_dir: false,
+                size: 512,
+                allocated: 4096,
+                modified: 100,
+            },
+            RawEntry {
+                record_id: 40,
+                parent_id: 5,
+                name: "$RECYCLE.BIN".into(),
+                is_dir: true,
+                size: 0,
+                allocated: 0,
+                modified: 100,
+            },
+            RawEntry {
+                record_id: 41,
+                parent_id: 40,
+                name: "old.iso".into(),
+                is_dir: false,
+                size: 200,
+                allocated: 4096,
+                modified: 100,
+            },
+            RawEntry {
+                record_id: 50,
+                parent_id: 5,
+                name: "System Volume Information".into(),
+                is_dir: true,
+                size: 0,
+                allocated: 0,
+                modified: 100,
+            },
+            RawEntry {
+                record_id: 51,
+                parent_id: 50,
+                name: "snapshot.bin".into(),
+                is_dir: false,
+                size: 300,
+                allocated: 4096,
+                modified: 100,
+            },
+        ];
+
+        let res = build_scan_result(drive, ScanMode::Mft, 5, entries, Instant::now(), None);
+        let names: Vec<&str> = res.root.children.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names.len(), 2, "expected only $RECYCLE.BIN and SVI, got {names:?}");
+        assert!(names.contains(&"$RECYCLE.BIN"));
+        assert!(names.contains(&"System Volume Information"));
+        assert_eq!(res.root.size, 500);
     }
 }

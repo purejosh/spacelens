@@ -15,6 +15,7 @@ import {
 import { computeTreemapLayout } from '../lib/treemapLayout';
 import { isLightTheme } from '../lib/themes';
 import type { TreeIndex } from '../lib/treeUtils';
+import { formatNodeDisplayName, getProtectedInfo } from '../lib/protectedPaths';
 
 interface TreemapProps {
   root: DiskNode;
@@ -177,7 +178,7 @@ export function Treemap({
           ctx.textBaseline = 'middle';
           const sizeStr = formatBytes(r.node.size);
           const sizeW = r.w >= 135 ? ctx.measureText(sizeStr).width + 8 : 0;
-          const name = fitText(ctx, r.node.name, r.w - padX * 2 - sizeW);
+          const name = fitText(ctx, formatNodeDisplayName(r.node.name), r.w - padX * 2 - sizeW);
           if (name) {
             ctx.fillStyle = groupHeaderColor;
             ctx.fillText(name, r.x + padX, r.y + r.headerHeight / 2 + 0.5);
@@ -278,7 +279,7 @@ export function Treemap({
         ctx.font = `600 ${isRoomy ? 12 : r.w < 52 ? 9.5 : 10.5}px Inter, -apple-system, sans-serif`;
         ctx.fillStyle = pal.text;
         ctx.textBaseline = 'top';
-        const label = fitText(ctx, r.node.name, r.w - padX * 2);
+        const label = fitText(ctx, formatNodeDisplayName(r.node.name), r.w - padX * 2);
         if (label) {
           ctx.fillText(label, r.x + padX, r.y + padY);
         }
@@ -441,9 +442,14 @@ export function Treemap({
                   : CATEGORY_META[tooltip.node.category].cssVar,
               }}
             />
-            <span className="tooltip-name">{tooltip.node.name}</span>
+            <span className="tooltip-name">{formatNodeDisplayName(tooltip.node.name)}</span>
           </div>
           <div className="tooltip-path mono">{tooltipPath}</div>
+          {getProtectedInfo(tooltipPath) && (
+            <div className="tooltip-protected-note">
+              {getProtectedInfo(tooltipPath)!.shortNote}
+            </div>
+          )}
           <div className="tooltip-grid">
             <span className="tooltip-key">Size</span>
             <span className="tooltip-val mono">{formatBytes(tooltip.node.size)}</span>

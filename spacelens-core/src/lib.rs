@@ -3,6 +3,7 @@ pub mod categories;
 pub mod drives;
 pub mod models;
 pub mod ntfs_mft;
+pub mod protected;
 pub mod theme;
 pub mod trash;
 pub mod tree_builder;

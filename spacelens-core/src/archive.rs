@@ -1606,6 +1606,9 @@ where
     F: FnMut(ArchiveProgress),
 {
     let src = Path::new(source_path);
+    if let Some(reason) = crate::protected::protected_path_reason(source_path) {
+        return Err(reason.to_string());
+    }
     if !src.exists() {
         return Err(format!("Source path does not exist: {source_path}"));
     }

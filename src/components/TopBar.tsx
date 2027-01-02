@@ -19,6 +19,7 @@ import type { DiskNode, DriveInfo, ScanMode, ThemeMode } from '../types/disk';
 import { formatBytes } from '../lib/categories';
 import { isTauriRuntime } from '../lib/backend';
 import type { ThemeCopy } from '../lib/themeCopy';
+import { formatNodeDisplayName } from '../lib/protectedPaths';
 
 export type AppView = 'explorer' | 'archived' | 'disks';
 
@@ -368,9 +369,9 @@ export function TopBar({
                   <button
                     className={`crumb-btn ${isLast ? 'current' : ''}`}
                     onClick={() => onNavigateBreadcrumb(node.id)}
-                    title={node.name}
+                    title={formatNodeDisplayName(node.name)}
                   >
-                    {node.name}
+                    {formatNodeDisplayName(node.name)}
                   </button>
                 </span>
               );

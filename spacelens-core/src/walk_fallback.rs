@@ -54,6 +54,9 @@ where
                     }
                     let path = item.path();
                     let name = item.file_name().to_string_lossy().into_owned();
+                    if crate::protected::is_ntfs_internal_name(&name) {
+                        continue;
+                    }
                     let Ok(ft) = item.file_type() else {
                         continue;
                     };

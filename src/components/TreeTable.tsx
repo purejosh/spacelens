@@ -15,6 +15,7 @@ import {
   formatRelativeDate,
 } from '../lib/categories';
 import { sortNodes, type TreeIndex } from '../lib/treeUtils';
+import { formatNodeDisplayName, getProtectedInfo } from '../lib/protectedPaths';
 
 interface TreeTableProps {
   root: DiskNode;
@@ -281,9 +282,12 @@ export function TreeTable({
                   />
                 )}
 
-                <span className="tree-node-label" title={node.name}>
-                  {node.name}
+                <span className="tree-node-label" title={getProtectedInfo(index.pathById.get(node.id) ?? '')?.shortNote ?? node.name}>
+                  {formatNodeDisplayName(node.name)}
                 </span>
+                {getProtectedInfo(index.pathById.get(node.id) ?? '') && (
+                  <span className="protected-mini-pill">Windows</span>
+                )}
               </div>
 
               <div className="tree-size-cell">

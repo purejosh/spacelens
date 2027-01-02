@@ -17,21 +17,32 @@ pub struct DeleteItemResult {
 pub fn trash_items(paths: Vec<String>) -> Vec<DeleteItemResult> {
     paths
         .into_iter()
-        .map(|path| match trash_single(Path::new(&path)) {
-            Ok(()) => DeleteItemResult {
-                path,
-                ok: true,
-                error: None,
-                trash_unavailable: false,
-                used_permanent: false,
-            },
-            Err((msg, unavailable)) => DeleteItemResult {
-                path,
-                ok: false,
-                error: Some(msg),
-                trash_unavailable: unavailable,
-                used_permanent: false,
-            },
+        .map(|path| {
+            if let Some(reason) = crate::protected::protected_path_reason(&path) {
+                return DeleteItemResult {
+                    path,
+                    ok: false,
+                    error: Some(reason.to_string()),
+                    trash_unavailable: false,
+                    used_permanent: false,
+                };
+            }
+            match trash_single(Path::new(&path)) {
+                Ok(()) => DeleteItemResult {
+                    path,
+                    ok: true,
+                    error: None,
+                    trash_unavailable: false,
+                    used_permanent: false,
+                },
+                Err((msg, unavailable)) => DeleteItemResult {
+                    path,
+                    ok: false,
+                    error: Some(msg),
+                    trash_unavailable: unavailable,
+                    used_permanent: false,
+                },
+            }
         })
         .collect()
 }
@@ -42,6 +53,15 @@ pub fn permanently_delete_items(paths: Vec<String>) -> Vec<DeleteItemResult> {
     paths
         .into_iter()
         .map(|path| {
+            if let Some(reason) = crate::protected::protected_path_reason(&path) {
+                return DeleteItemResult {
+                    path,
+                    ok: false,
+                    error: Some(reason.to_string()),
+                    trash_unavailable: false,
+                    used_permanent: false,
+                };
+            }
             let p = Path::new(&path);
             let res = if !p.exists() {
                 Err(std::io::Error::new(

@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Flame, HelpCircle, Info, LayoutGrid, Loader2, Unplug, X, Zap } from 'lucide-react';
+import { AlertTriangle, Flame, HelpCircle, Info, LayoutGrid, Loader2, ShieldAlert, Unplug, X, Zap } from 'lucide-react';
 import type {
   ActiveFilter,
   ArchiveProgress,
@@ -64,6 +64,7 @@ import {
   pruneNodesByIds,
 } from './lib/treeUtils';
 import { CATEGORY_META, formatBytes, formatCount } from './lib/categories';
+import { getProtectedInfo } from './lib/protectedPaths';
 import { getThemeCopy } from './lib/themeCopy';
 import { TopBar, type AppView } from './components/TopBar';
 import { CapacityBar } from './components/CapacityBar';
@@ -1141,6 +1142,11 @@ export function App() {
         showToast('Cannot archive a drive root directory');
         return;
       }
+      const protectedInfo = getProtectedInfo(path);
+      if (protectedInfo) {
+        showToast(protectedInfo.advice);
+        return;
+      }
       const key = `archive:${path}`;
       if (inFlightKeysRef.current.has(key)) return;
       if (inFlightKeysRef.current.size >= maxConcurrentRef.current) {
@@ -1510,12 +1516,36 @@ export function App() {
       return;
     }
 
-    const paths = targetIds.map((id) => treeIndex.pathById.get(id) ?? '');
-    const totalBytes = targetIds.reduce(
+    const allowedIds: number[] = [];
+    let skippedProtected = 0;
+    let firstProtectedAdvice: string | null = null;
+    for (const id of targetIds) {
+      const p = treeIndex.pathById.get(id) ?? '';
+      const info = getProtectedInfo(p);
+      if (info) {
+        skippedProtected += 1;
+        if (!firstProtectedAdvice) firstProtectedAdvice = info.advice;
+      } else {
+        allowedIds.push(id);
+      }
+    }
+
+    if (allowedIds.length === 0) {
+      showToast(firstProtectedAdvice ?? 'Protected Windows items cannot be deleted here');
+      return;
+    }
+    if (skippedProtected > 0) {
+      showToast(
+        `Skipped ${skippedProtected} protected Windows item${skippedProtected === 1 ? '' : 's'}`,
+      );
+    }
+
+    const paths = allowedIds.map((id) => treeIndex.pathById.get(id) ?? '');
+    const totalBytes = allowedIds.reduce(
       (sum, id) => sum + (treeIndex.byId.get(id)?.size ?? 0),
       0,
     );
-    setPendingDelete({ ids: targetIds, paths, totalBytes, permanent: false });
+    setPendingDelete({ ids: allowedIds, paths, totalBytes, permanent: false });
   }, [activeView, disconnectedDrive, scanResult, treeIndex, selectedIds, isScanning, showToast]);
 
   const executePendingDelete = useCallback(async () => {
@@ -2000,6 +2030,25 @@ export function App() {
           </button>
         </div>
       )}
+
+      {activeView === 'explorer' &&
+        zoomNode &&
+        treeIndex &&
+        (() => {
+          const info = getProtectedInfo(treeIndex.pathById.get(zoomNode.id) ?? '');
+          if (!info) return null;
+          return (
+            <div className="protected-banner glass-panel" role="note" aria-label={info.title}>
+              <ShieldAlert size={15} className="protected-banner-icon" />
+              <div className="protected-banner-body">
+                <div className="protected-banner-title">
+                  {info.title} — {info.shortNote}
+                </div>
+                <div className="protected-banner-advice">{info.advice}</div>
+              </div>
+            </div>
+          );
+        })()}
 
       <main className="workspace">
         {activeView === 'disks' ? (

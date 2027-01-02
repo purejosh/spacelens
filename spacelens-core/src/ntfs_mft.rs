@@ -326,10 +326,6 @@ pub fn parse_mft_record_part(
     }
 
     if base_ref != 0 {
-        // Skip internal NTFS metadata extensions ($MFT, $LogFile, etc.) except root.
-        if base_ref < 24 && base_ref != MFT_RECORD_ROOT_DIR {
-            return Ok(None);
-        }
         if best_name.is_none() && unnamed_data.is_none() && modified_ms == 0 {
             return Ok(None);
         }
@@ -339,11 +335,6 @@ pub fn parse_mft_record_part(
             modified_ms,
             unnamed_data,
         }));
-    }
-
-    // Hide NTFS internal metadata files ($MFT, $LogFile, $Bitmap, etc.) except root dir.
-    if record_id < 24 && record_id != MFT_RECORD_ROOT_DIR {
-        return Ok(None);
     }
 
     Ok(Some(MftRecordPart::Base {
