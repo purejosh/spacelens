@@ -1,4 +1,4 @@
-import { FileSearch, Layers, RotateCcw } from 'lucide-react';
+import { FileSearch, HelpCircle, Layers, RotateCcw } from 'lucide-react';
 import type {
   ActiveFilter,
   ExtensionStat,
@@ -17,11 +17,16 @@ interface InspectorRailProps {
   files: FlatFileEntry[];
   matchedCount: number;
   activeFilter: ActiveFilter;
+  isolatedFilter?: ActiveFilter | null;
+  isHeatmapMode?: boolean;
+  staleLabel?: string;
   isQueryActive: boolean;
   searchText: string;
   selectedId: number | null;
   onToggleCategory: (category: FileCategory) => void;
   onToggleExt: (ext: string, category: FileCategory) => void;
+  onIsolateCategory?: (category: FileCategory) => void;
+  onIsolateExt?: (ext: string, category: FileCategory) => void;
   onClearFilter: () => void;
   onSelectFile: (file: FlatFileEntry) => void;
   onHoverFile: (id: number | null) => void;
@@ -37,11 +42,16 @@ export function InspectorRail({
   files,
   matchedCount,
   activeFilter,
+  isolatedFilter = null,
+  isHeatmapMode = false,
+  staleLabel,
   isQueryActive,
   searchText,
   selectedId,
   onToggleCategory,
   onToggleExt,
+  onIsolateCategory,
+  onIsolateExt,
   onClearFilter,
   onSelectFile,
   onHoverFile,
@@ -53,7 +63,8 @@ export function InspectorRail({
 
   const filteredFiles = files.slice(0, 120);
   const hasFilter = Boolean(activeFilter.category || activeFilter.ext);
-  const hasAnyConstraint = hasFilter || isQueryActive;
+  const hasIsolation = Boolean(isolatedFilter?.category || isolatedFilter?.ext);
+  const hasAnyConstraint = hasFilter || hasIsolation || isQueryActive;
 
   return (
     <aside className="inspector-rail glass-panel" aria-label="File type breakdown and search">
@@ -67,7 +78,9 @@ export function InspectorRail({
         >
           <Layers size={13} />
           File Types
-          {isQueryActive && <span className="rail-filter-dot" aria-label="Filtered by search" />}
+          {(isQueryActive || isHeatmapMode) && (
+            <span className="rail-filter-dot" aria-label="Filtered view" />
+          )}
         </button>
         <button
           id="rail-tab-files"
@@ -77,14 +90,26 @@ export function InspectorRail({
           onClick={() => onTabChange('files')}
         >
           <FileSearch size={13} />
-          {isQueryActive ? 'Results' : 'Top Files'}
+          {isQueryActive ? 'Results' : isHeatmapMode ? 'Stale Files' : 'Top Files'}
         </button>
       </div>
 
       {tab === 'types' ? (
         <div className="rail-scroll">
           <div className="rail-section-label">
-            <span>{isQueryActive ? 'Categories (Filtered)' : 'Categories'}</span>
+            <span className="help-label-group">
+              {isHeatmapMode && staleLabel
+                ? `Stale Categories (${staleLabel})`
+                : isQueryActive
+                  ? 'Categories (Filtered)'
+                  : 'Categories'}
+              <span className="help-tip-wrap rail-tip" tabIndex={0} aria-label="File Types click help">
+                <HelpCircle size={12} className="help-tip-icon" />
+                <span className="help-tip-popover" role="tooltip">
+                  Single-click to highlight · Double-click to isolate in treemap
+                </span>
+              </span>
+            </span>
             {hasAnyConstraint && (
               <button
                 onClick={onClearFilter}
@@ -106,20 +131,28 @@ export function InspectorRail({
 
           <div className="cat-grid">
             {categories.map((cat) => {
-              const isActive = activeFilter.category === cat.category && !activeFilter.ext;
+              const isIsolated =
+                isolatedFilter?.category === cat.category && !isolatedFilter?.ext;
+              const isActive =
+                isIsolated || (activeFilter.category === cat.category && !activeFilter.ext);
               const isDimmed = Boolean(activeFilter.category && activeFilter.category !== cat.category);
               const meta = CATEGORY_META[cat.category];
               return (
                 <button
                   key={cat.category}
-                  className={`type-row ${isActive ? 'active' : ''} ${isDimmed ? 'dimmed' : ''}`}
-                  onClick={() => onToggleCategory(cat.category)}
-                  title={`Filter by ${meta.label}`}
+                  className={`type-row ${isActive ? 'active' : ''} ${isIsolated ? 'isolated' : ''} ${isDimmed ? 'dimmed' : ''}`}
+                  onClick={(e) => {
+                    if (e.detail >= 2) return;
+                    onToggleCategory(cat.category);
+                  }}
+                  onDoubleClick={() => onIsolateCategory?.(cat.category)}
+                  title={`Click to highlight ${meta.label} · Double-click to isolate`}
                 >
                   <div className="type-row-top">
                     <div className="type-row-left">
                       <span className="cat-dot" style={{ background: meta.cssVar }} />
                       <span className="type-ext-label">{meta.label}</span>
+                      {isIsolated && <span className="isolated-mini-tag">Isolated</span>}
                     </div>
                     <span className="type-size mono">{formatBytes(cat.size)}</span>
                   </div>
@@ -136,32 +169,46 @@ export function InspectorRail({
               );
             })}
             {categories.length === 0 && (
-              <div className="rail-empty-inline">No matching categories.</div>
+              <div className="rail-empty-inline">
+                {isHeatmapMode ? 'No stale files in this range.' : 'No matching categories.'}
+              </div>
             )}
           </div>
 
           <div className="rail-section-label">
-            <span>{isQueryActive ? 'Extensions (Filtered)' : 'Extensions'}</span>
+            <span>
+              {isHeatmapMode && staleLabel
+                ? `Stale Extensions (${staleLabel})`
+                : isQueryActive
+                  ? 'Extensions (Filtered)'
+                  : 'Extensions'}
+            </span>
             <span className="mono">{extensions.length}</span>
           </div>
 
           {extensions.slice(0, 48).map((ext) => {
-            const isActive = activeFilter.ext === ext.ext;
+            const isIsolated = isolatedFilter?.ext === ext.ext;
+            const isActive = isIsolated || activeFilter.ext === ext.ext;
             const isDimmed = Boolean(activeFilter.ext && !isActive);
             const meta = CATEGORY_META[ext.category];
             const label = ext.ext === '(no ext)' ? '(no ext)' : `.${ext.ext}`;
             return (
               <button
                 key={ext.ext}
-                className={`type-row ${isActive ? 'active' : ''} ${isDimmed ? 'dimmed' : ''}`}
-                onClick={() => onToggleExt(ext.ext, ext.category)}
-                title={`${label} · ${ext.count.toLocaleString()} files · ${ext.percent.toFixed(1)}%`}
+                className={`type-row ${isActive ? 'active' : ''} ${isIsolated ? 'isolated' : ''} ${isDimmed ? 'dimmed' : ''}`}
+                onClick={(e) => {
+                  if (e.detail >= 2) return;
+                  onToggleExt(ext.ext, ext.category);
+                }}
+                onDoubleClick={() => onIsolateExt?.(ext.ext, ext.category)}
+                title={`${label} · ${ext.count.toLocaleString()} files · ${ext.percent.toFixed(1)}% · Double-click to isolate`}
               >
                 <div className="type-row-top">
                   <div className="type-row-left">
                     <span className="cat-dot" style={{ background: meta.cssVar }} />
                     <span className="type-ext-label mono">{label}</span>
                     <span className="type-count mono">{formatCompactCount(ext.count)}</span>
+                    {isIsolated && <span className="isolated-mini-tag">Isolated</span>}
                   </div>
                   <span className="type-size mono">{formatBytes(ext.size)}</span>
                 </div>
@@ -181,7 +228,13 @@ export function InspectorRail({
       ) : (
         <div className="rail-scroll">
           <div className="rail-section-label">
-            <span>{isQueryActive ? 'Matching Files' : 'Largest Files'}</span>
+            <span>
+              {isQueryActive
+                ? 'Matching Files'
+                : isHeatmapMode && staleLabel
+                  ? `Stale Files (${staleLabel})`
+                  : 'Largest Files'}
+            </span>
             <span className="mono">
               {hasAnyConstraint && matchedCount > filteredFiles.length
                 ? `${filteredFiles.length} / ${matchedCount}`

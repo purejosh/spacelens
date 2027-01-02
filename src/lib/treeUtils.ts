@@ -471,3 +471,181 @@ export function pruneNodesByIds(root: DiskNode, removedIds: Set<number>): DiskNo
   return prune(root) ?? { ...root, size: 0, allocated: 0, files: 0, folders: 0, children: [] };
 }
 
+/**
+ * Builds a filtered clone of `root` containing only files matching `filter`
+ * (category and/or extension) with recomputed parent sizes and counts, preserving
+ * original node IDs so selection, context menus, Delete, and Archive stay synced.
+ */
+export function buildIsolatedSubtree(root: DiskNode, filter: ActiveFilter): DiskNode | null {
+  if (!filter.category && !filter.ext) return root;
+
+  function cloneFiltered(node: DiskNode): DiskNode | null {
+    if (!node.isDir) {
+      if (filter.category && node.category !== filter.category) return null;
+      if (filter.ext && (node.ext ?? '(no ext)') !== filter.ext) return null;
+      return node;
+    }
+    if (!node.children || node.children.length === 0) return null;
+
+    const kept: DiskNode[] = [];
+    let size = 0;
+    let allocated = 0;
+    let files = 0;
+    let folders = 0;
+    let modified = 0;
+    const catWeights = new Map<FileCategory, number>();
+
+    for (const ch of node.children) {
+      const next = cloneFiltered(ch);
+      if (!next) continue;
+      kept.push(next);
+      size += next.size;
+      allocated += next.allocated;
+      files += next.files;
+      folders += next.isDir ? next.folders + 1 : 0;
+      if (next.modified > modified) modified = next.modified;
+      catWeights.set(next.category, (catWeights.get(next.category) ?? 0) + next.size);
+    }
+
+    if (kept.length === 0 || size === 0) return null;
+
+    let dominant: FileCategory = filter.category ?? 'other';
+    if (!filter.category) {
+      let best = 0;
+      for (const [cat, weight] of catWeights.entries()) {
+        if (weight > best) {
+          best = weight;
+          dominant = cat;
+        }
+      }
+    }
+
+    kept.sort((a, b) => b.size - a.size);
+    return {
+      ...node,
+      size,
+      allocated,
+      files,
+      folders,
+      modified,
+      category: dominant,
+      children: kept,
+    };
+  }
+
+  return cloneFiltered(root);
+}
+
+export interface StaleStats {
+  totalBytes: number;
+  totalCount: number;
+  categories: Array<{ category: FileCategory; size: number; count: number; percent: number }>;
+  extensions: ExtensionStat[];
+  files: FlatFileEntry[];
+}
+
+/**
+ * Single O(N) pass collecting stale files (modified > 0 && modified <= cutoffMs)
+ * along with category/extension breakdowns and largest-first file list.
+ */
+export function computeStaleStats(
+  root: DiskNode,
+  cutoffMs: number,
+  activeFilter?: ActiveFilter,
+): StaleStats {
+  const files: FlatFileEntry[] = [];
+  const extMap = new Map<string, { category: FileCategory; size: number; allocated: number; count: number }>();
+  const catMap = new Map<FileCategory, { size: number; count: number }>();
+  let totalBytes = 0;
+  let totalCount = 0;
+
+  function walk(node: DiskNode, path: string): void {
+    if (!node.isDir) {
+      if (node.modified <= 0 || node.modified > cutoffMs) return;
+      if (activeFilter?.category && node.category !== activeFilter.category) return;
+      if (activeFilter?.ext && (node.ext ?? '(no ext)') !== activeFilter.ext) return;
+
+      totalBytes += node.size;
+      totalCount += 1;
+
+      const extKey = node.ext ?? '(no ext)';
+      const ex = extMap.get(extKey);
+      if (ex) {
+        ex.size += node.size;
+        ex.allocated += node.allocated;
+        ex.count += 1;
+      } else {
+        extMap.set(extKey, {
+          category: node.category,
+          size: node.size,
+          allocated: node.allocated,
+          count: 1,
+        });
+      }
+
+      const c = catMap.get(node.category);
+      if (c) {
+        c.size += node.size;
+        c.count += 1;
+      } else {
+        catMap.set(node.category, { size: node.size, count: 1 });
+      }
+
+      files.push({
+        id: node.id,
+        name: node.name,
+        path,
+        size: node.size,
+        allocated: node.allocated,
+        modified: node.modified,
+        ext: extKey,
+        category: node.category,
+        isDir: false,
+      });
+      return;
+    }
+
+    if (node.children) {
+      const sep = path.endsWith('\\') || path.endsWith('/') ? '' : '\\';
+      for (const ch of node.children) {
+        walk(ch, `${path}${sep}${ch.name}`);
+      }
+    }
+  }
+
+  walk(root, root.name);
+  const denom = Math.max(1, totalBytes);
+
+  const extensions: ExtensionStat[] = Array.from(extMap.entries())
+    .map(([ext, v]) => ({
+      ext,
+      category: v.category,
+      size: v.size,
+      allocated: v.allocated,
+      count: v.count,
+      percent: (v.size / denom) * 100,
+    }))
+    .sort((a, b) => b.size - a.size);
+
+  const categories = CATEGORY_ORDER.map((category) => {
+    const entry = catMap.get(category);
+    return {
+      category,
+      size: entry?.size ?? 0,
+      count: entry?.count ?? 0,
+      percent: ((entry?.size ?? 0) / denom) * 100,
+    };
+  })
+    .filter((c) => c.size > 0)
+    .sort((a, b) => b.size - a.size);
+
+  files.sort((a, b) => b.size - a.size);
+
+  return {
+    totalBytes,
+    totalCount,
+    categories,
+    extensions,
+    files: files.slice(0, 250),
+  };
+}

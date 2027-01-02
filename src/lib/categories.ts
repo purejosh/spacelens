@@ -247,6 +247,94 @@ export function getTilePalette(
   };
 }
 
+/**
+ * Age-heatmap tile palette: recent files appear cool slate/blue, aging files turn
+ * amber/gold, and stale files glow coral/crimson.
+ */
+export function getAgeTilePalette(
+  modifiedMs: number,
+  nowMs: number,
+  theme: ThemeMode,
+  seed: number,
+): { top: string; bottom: string; border: string; text: string; subtext: string } {
+  const isLight = isLightTheme(theme);
+  const ageDays = modifiedMs > 0 ? Math.max(0, (nowMs - modifiedMs) / 86_400_000) : -1;
+
+  let base: { h: number; s: number; l: number };
+  if (ageDays < 0) {
+    // Unknown timestamp
+    base = isLight ? { h: 215, s: 12, l: 68 } : { h: 215, s: 12, l: 38 };
+  } else if (ageDays < 30) {
+    // Very recent (< 1 mo): cool blue/cyan
+    base = isLight
+      ? { h: 205, s: 56, l: 62 }
+      : theme === 'cyberpunk'
+        ? { h: 196, s: 66, l: 42 }
+        : { h: 206, s: 52, l: 46 };
+  } else if (ageDays < 180) {
+    // Recent (1–6 mo): calm teal/slate
+    base = isLight
+      ? { h: 184, s: 36, l: 60 }
+      : theme === 'cyberpunk'
+        ? { h: 180, s: 52, l: 38 }
+        : { h: 184, s: 34, l: 42 };
+  } else if (ageDays < 365) {
+    // Aging (6–12 mo): warm amber/gold
+    base = isLight
+      ? { h: 42, s: 76, l: 58 }
+      : theme === 'cyberpunk'
+        ? { h: 48, s: 86, l: 48 }
+        : { h: 40, s: 68, l: 49 };
+  } else if (ageDays < 730) {
+    // Stale (1–2 yr): vivid orange/coral
+    base = isLight
+      ? { h: 20, s: 78, l: 56 }
+      : theme === 'cyberpunk'
+        ? { h: 22, s: 88, l: 48 }
+        : { h: 19, s: 70, l: 48 };
+  } else {
+    // Very stale (> 2 yr): deep crimson/rose
+    base = isLight
+      ? { h: 354, s: 68, l: 56 }
+      : theme === 'cyberpunk'
+        ? { h: 346, s: 86, l: 48 }
+        : { h: 354, s: 64, l: 46 };
+  }
+
+  const jitter = ((seed * 2654435761) >>> 0) % 100;
+  const h = (base.h + ((jitter % 7) - 3) * 1.2 + 360) % 360;
+  const s = Math.max(8, Math.min(96, base.s + ((jitter % 5) - 2) * 1.5));
+  const l = Math.max(22, Math.min(78, base.l + ((Math.floor(jitter / 11) % 5) - 2) * 1.5));
+
+  if (isLight) {
+    return {
+      top: `hsl(${h.toFixed(1)}, ${s}%, ${Math.min(84, l + 7)}%)`,
+      bottom: `hsl(${h.toFixed(1)}, ${Math.min(86, s + 4)}%, ${Math.max(36, l - 5)}%)`,
+      border: `hsla(${h.toFixed(1)}, ${Math.min(88, s + 8)}%, ${Math.max(22, l - 22)}%, 0.24)`,
+      text: l > 58 ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.96)',
+      subtext: l > 58 ? 'rgba(15, 23, 42, 0.64)' : 'rgba(255, 255, 255, 0.8)',
+    };
+  }
+
+  if (theme === 'cyberpunk') {
+    return {
+      top: `hsla(${h.toFixed(1)}, ${Math.min(84, s)}%, ${Math.min(46, l * 0.92)}%, 0.88)`,
+      bottom: `hsla(${h.toFixed(1)}, ${Math.min(86, s + 4)}%, ${Math.max(16, l * 0.45)}%, 0.94)`,
+      border: `hsla(${h.toFixed(1)}, ${Math.min(96, s + 16)}%, ${Math.min(72, l + 22)}%, 0.86)`,
+      text: 'rgba(242, 248, 252, 0.96)',
+      subtext: 'rgba(210, 230, 240, 0.8)',
+    };
+  }
+
+  return {
+    top: `hsl(${h.toFixed(1)}, ${s}%, ${Math.min(64, l + 7)}%)`,
+    bottom: `hsl(${h.toFixed(1)}, ${Math.min(78, s + 4)}%, ${Math.max(22, l - 7)}%)`,
+    border: `hsla(${h.toFixed(1)}, ${Math.min(80, s + 10)}%, ${Math.min(82, l + 22)}%, 0.22)`,
+    text: 'rgba(248, 250, 252, 0.95)',
+    subtext: 'rgba(226, 232, 240, 0.76)',
+  };
+}
+
 export function formatBytes(bytes: number, decimals = 1): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const k = 1024;

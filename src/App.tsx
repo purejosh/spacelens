@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Info, LayoutGrid, Loader2, Unplug, Zap } from 'lucide-react';
+import { AlertTriangle, Flame, HelpCircle, Info, LayoutGrid, Loader2, Unplug, X, Zap } from 'lucide-react';
 import type {
   ActiveFilter,
   ArchiveProgress,
@@ -54,14 +54,16 @@ import {
 import { applyAccentPalette } from './lib/accentColor';
 import { isValidTheme } from './lib/themes';
 import {
+  buildIsolatedSubtree,
   buildTreeIndex,
   computeSearchResults,
+  computeStaleStats,
   computeSubtreeStats,
   getBreadcrumbs,
   parseSearchQuery,
   pruneNodesByIds,
 } from './lib/treeUtils';
-import { formatBytes, formatCount } from './lib/categories';
+import { CATEGORY_META, formatBytes, formatCount } from './lib/categories';
 import { getThemeCopy } from './lib/themeCopy';
 import { TopBar, type AppView } from './components/TopBar';
 import { CapacityBar } from './components/CapacityBar';
@@ -206,6 +208,10 @@ export function App() {
   const [primarySelectedId, setPrimarySelectedId] = useState<number | null>(null);
   const [hoveredId, setHoveredId] = useState<number | null>(null);
   const [activeFilter, setActiveFilter] = useState<ActiveFilter>({});
+  const [isolatedFilter, setIsolatedFilter] = useState<ActiveFilter | null>(null);
+  const [mapViewMode, setMapViewMode] = useState<'treemap' | 'heatmap'>('treemap');
+  const [staleDays, setStaleDays] = useState<90 | 180 | 365 | 730>(180);
+  const [heatmapNowMs, setHeatmapNowMs] = useState<number>(() => Date.now());
   const [searchText, setSearchText] = useState('');
   const deferredSearchText = useDeferredValue(searchText);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -701,6 +707,42 @@ export function App() {
     }
     return computeSearchResults(zoomNode, activeFilter, parsedSearchQuery);
   }, [zoomNode, activeFilter, parsedSearchQuery]);
+
+  const staleLabel = useMemo(() => {
+    switch (staleDays) {
+      case 90:
+        return '> 3m';
+      case 180:
+        return '> 6m';
+      case 365:
+        return '> 1y';
+      case 730:
+        return '> 2y';
+    }
+  }, [staleDays]);
+
+  const staleCutoffMs = useMemo(
+    () => (mapViewMode === 'heatmap' ? heatmapNowMs - staleDays * 86_400_000 : 0),
+    [mapViewMode, heatmapNowMs, staleDays],
+  );
+
+  const staleStats = useMemo(() => {
+    if (!zoomNode || mapViewMode !== 'heatmap') return null;
+    return computeStaleStats(zoomNode, staleCutoffMs, activeFilter);
+  }, [zoomNode, mapViewMode, staleCutoffMs, activeFilter]);
+
+  const treemapDisplayRoot = useMemo(() => {
+    if (!zoomNode) return null;
+    if (!isolatedFilter || (!isolatedFilter.category && !isolatedFilter.ext)) return zoomNode;
+    return buildIsolatedSubtree(zoomNode, isolatedFilter);
+  }, [zoomNode, isolatedFilter]);
+
+  const isolatedLabel = useMemo(() => {
+    if (!isolatedFilter) return null;
+    if (isolatedFilter.ext) return isolatedFilter.ext === '(no ext)' ? '(no ext)' : `.${isolatedFilter.ext}`;
+    if (isolatedFilter.category) return CATEGORY_META[isolatedFilter.category].label;
+    return null;
+  }, [isolatedFilter]);
 
   const matchedIdsOrNull = searchState.hasFiltering ? searchState.matchedIds : null;
 
@@ -1625,6 +1667,11 @@ export function App() {
           setSearchText('');
           return;
         }
+        if (isolatedFilter) {
+          setIsolatedFilter(null);
+          setActiveFilter({});
+          return;
+        }
         if (activeFilter.category || activeFilter.ext) {
           setActiveFilter({});
           return;
@@ -1658,6 +1705,7 @@ export function App() {
     closePromptOpen,
     contextMenu,
     deleteErrors,
+    isolatedFilter,
     handleGoBack,
     handleGoForward,
     handleGoUp,
@@ -1704,13 +1752,39 @@ export function App() {
   }, [activeView, handleGoBack, handleGoForward]);
 
   const handleToggleCategory = useCallback((category: FileCategory) => {
+    setIsolatedFilter(null);
     setActiveFilter((prev) =>
       prev.category === category && !prev.ext ? {} : { category },
     );
   }, []);
 
   const handleToggleExt = useCallback((ext: string, _category: FileCategory) => {
+    setIsolatedFilter(null);
     setActiveFilter((prev) => (prev.ext === ext ? {} : { ext }));
+  }, []);
+
+  const handleIsolateCategory = useCallback((category: FileCategory) => {
+    setIsolatedFilter((prev) => {
+      const same = prev?.category === category && !prev?.ext;
+      if (same) {
+        setActiveFilter({});
+        return null;
+      }
+      setActiveFilter({ category });
+      return { category };
+    });
+  }, []);
+
+  const handleIsolateExt = useCallback((ext: string, _category: FileCategory) => {
+    setIsolatedFilter((prev) => {
+      const same = prev?.ext === ext;
+      if (same) {
+        setActiveFilter({});
+        return null;
+      }
+      setActiveFilter({ ext });
+      return { ext };
+    });
   }, []);
 
   const handleSelectFileResult = useCallback(
@@ -1864,6 +1938,7 @@ export function App() {
         onClearSearch={() => {
           setSearchText('');
           setActiveFilter({});
+          setIsolatedFilter(null);
         }}
         onRequestClose={handleRequestClose}
       />
@@ -1882,6 +1957,7 @@ export function App() {
           onToggleCategory={handleToggleCategory}
           onClearFilter={() => {
             setActiveFilter({});
+            setIsolatedFilter(null);
             setSearchText('');
           }}
           onRescan={() => scanResult && void executeScan(scanResult.drive)}
@@ -1977,36 +2053,130 @@ export function App() {
                 >
                   <div className="pane-header">
                     <div className="pane-title">
-                      <LayoutGrid size={13} />
-                      Treemap
-                      <span className="pane-subtitle">
-                        · Click to select, Ctrl+Click multi-select, double-click folder to zoom
+                      <div className="map-mode-tabs" role="tablist" aria-label="Visualization mode">
+                        <button
+                          type="button"
+                          id="map-tab-treemap"
+                          role="tab"
+                          aria-selected={mapViewMode === 'treemap'}
+                          className={`map-mode-tab ${mapViewMode === 'treemap' ? 'active' : ''}`}
+                          onClick={() => setMapViewMode('treemap')}
+                        >
+                          <LayoutGrid size={12.5} />
+                          Treemap
+                        </button>
+                        <button
+                          type="button"
+                          id="map-tab-heatmap"
+                          role="tab"
+                          aria-selected={mapViewMode === 'heatmap'}
+                          className={`map-mode-tab ${mapViewMode === 'heatmap' ? 'active' : ''}`}
+                          onClick={() => {
+                            setHeatmapNowMs(Date.now());
+                            setMapViewMode('heatmap');
+                          }}
+                        >
+                          <Flame size={12.5} />
+                          Heatmap
+                        </button>
+                      </div>
+
+                      <span className="help-tip-wrap" tabIndex={0} aria-label="Treemap navigation help">
+                        <HelpCircle size={13} className="help-tip-icon" />
+                        <span className="help-tip-popover" role="tooltip">
+                          Click to select · Ctrl+Click multi-select · Double-click folder to zoom
+                        </span>
                       </span>
+
+                      {isolatedLabel && (
+                        <button
+                          type="button"
+                          id="clear-isolation-chip"
+                          className="isolated-chip"
+                          onClick={() => {
+                            setIsolatedFilter(null);
+                            setActiveFilter({});
+                          }}
+                          title="Exit isolated view (Esc)"
+                        >
+                          <span>Isolated: {isolatedLabel}</span>
+                          <X size={11} />
+                        </button>
+                      )}
+
+                      {mapViewMode === 'heatmap' && (
+                        <div className="stale-range-chips" role="group" aria-label="Stale file threshold">
+                          {([90, 180, 365, 730] as const).map((days) => (
+                            <button
+                              key={days}
+                              type="button"
+                              className={`stale-chip mono ${staleDays === days ? 'active' : ''}`}
+                              onClick={() => setStaleDays(days)}
+                            >
+                              {days === 90 ? '>3m' : days === 180 ? '>6m' : days === 365 ? '>1y' : '>2y'}
+                            </button>
+                          ))}
+                          <span className="heatmap-legend" aria-hidden="true">
+                            <span>New</span>
+                            <span className="heatmap-legend-bar" />
+                            <span>Stale</span>
+                          </span>
+                        </div>
+                      )}
                     </div>
                     {zoomNode && (
                       <span className="pane-subtitle mono">
-                        {formatBytes(zoomNode.size)} · {formatCount(zoomNode.files)} files
+                        {isolatedFilter && treemapDisplayRoot
+                          ? `${formatBytes(treemapDisplayRoot.size)} · ${formatCount(treemapDisplayRoot.files)} files`
+                          : mapViewMode === 'heatmap' && staleStats
+                            ? `${formatBytes(staleStats.totalBytes)} stale · ${formatCount(staleStats.totalCount)} files`
+                            : `${formatBytes(zoomNode.size)} · ${formatCount(zoomNode.files)} files`}
                       </span>
                     )}
                   </div>
 
                   {scanResult && zoomNode && treeIndex ? (
-                    <Treemap
-                      root={zoomNode}
-                      driveTotalBytes={scanResult.drive.totalBytes}
-                      index={treeIndex}
-                      theme={theme}
-                      accentHex={systemAccent}
-                      selectedIds={selectedIds}
-                      hoveredId={hoveredId}
-                      matchedIds={matchedIdsOrNull}
-                      isScanning={isScanning}
-                      zoomTrigger={zoomTrigger}
-                      onSelect={handleSelectNode}
-                      onHover={setHoveredId}
-                      onZoom={(node) => navigateToFolder(node.id)}
-                      onContextMenu={openContextMenu}
-                    />
+                    treemapDisplayRoot ? (
+                      <Treemap
+                        root={treemapDisplayRoot}
+                        driveTotalBytes={scanResult.drive.totalBytes}
+                        index={treeIndex}
+                        theme={theme}
+                        accentHex={systemAccent}
+                        colorMode={mapViewMode === 'heatmap' ? 'age' : 'category'}
+                        staleCutoffMs={mapViewMode === 'heatmap' ? staleCutoffMs : undefined}
+                        selectedIds={selectedIds}
+                        hoveredId={hoveredId}
+                        matchedIds={
+                          isolatedFilter
+                            ? searchState.hasQuery
+                              ? searchState.matchedIds
+                              : null
+                            : matchedIdsOrNull
+                        }
+                        isScanning={isScanning}
+                        zoomTrigger={zoomTrigger}
+                        onSelect={handleSelectNode}
+                        onHover={setHoveredId}
+                        onZoom={(node) => navigateToFolder(node.id)}
+                        onContextMenu={openContextMenu}
+                      />
+                    ) : (
+                      <div className="treemap-stage empty-state">
+                        <span>No files match {isolatedLabel} in this folder.</span>
+                        <button
+                          type="button"
+                          className="modal-btn secondary"
+                          style={{ marginTop: 8 }}
+                          onClick={() => {
+                            setIsolatedFilter(null);
+                            setActiveFilter({});
+                          }}
+                        >
+                          Exit Isolated View
+                        </button>
+                      </div>
+                    )
                   ) : (
                     <div className="treemap-stage">
                       <div className="skeleton-grid" aria-hidden="true">
@@ -2055,20 +2225,52 @@ export function App() {
             <InspectorRail
               tab={railTab}
               onTabChange={setRailTab}
-              categories={searchState.hasQuery ? searchState.categories : subtreeStats.categories}
-              extensions={searchState.hasQuery ? searchState.extensions : subtreeStats.extensions}
-              files={searchState.hasFiltering ? searchState.matchingFiles : subtreeStats.topFiles}
+              categories={
+                mapViewMode === 'heatmap' && staleStats
+                  ? staleStats.categories
+                  : searchState.hasQuery
+                    ? searchState.categories
+                    : subtreeStats.categories
+              }
+              extensions={
+                mapViewMode === 'heatmap' && staleStats
+                  ? staleStats.extensions
+                  : searchState.hasQuery
+                    ? searchState.extensions
+                    : subtreeStats.extensions
+              }
+              files={
+                searchState.hasQuery
+                  ? searchState.matchingFiles
+                  : mapViewMode === 'heatmap' && staleStats
+                    ? staleStats.files
+                    : searchState.hasFiltering
+                      ? searchState.matchingFiles
+                      : subtreeStats.topFiles
+              }
               matchedCount={
-                searchState.hasFiltering ? searchState.matchedCount : subtreeStats.topFiles.length
+                searchState.hasQuery
+                  ? searchState.matchedCount
+                  : mapViewMode === 'heatmap' && staleStats
+                    ? staleStats.totalCount
+                    : searchState.hasFiltering
+                      ? searchState.matchedCount
+                      : subtreeStats.topFiles.length
               }
               activeFilter={activeFilter}
+              isolatedFilter={isolatedFilter}
+              isHeatmapMode={mapViewMode === 'heatmap'}
+              staleLabel={staleLabel}
               isQueryActive={searchState.hasQuery}
               searchText={searchText}
               selectedId={primarySelectedId}
               onToggleCategory={handleToggleCategory}
               onToggleExt={handleToggleExt}
+              onIsolateCategory={handleIsolateCategory}
+              onIsolateExt={handleIsolateExt}
               onClearFilter={() => {
                 setActiveFilter({});
+                setIsolatedFilter(null);
                 setSearchText('');
               }}
               onSelectFile={handleSelectFileResult}

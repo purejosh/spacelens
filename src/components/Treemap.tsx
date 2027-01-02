@@ -9,6 +9,7 @@ import {
   formatBytes,
   formatCount,
   formatRelativeDate,
+  getAgeTilePalette,
   getTilePalette,
 } from '../lib/categories';
 import { computeTreemapLayout } from '../lib/treemapLayout';
@@ -21,6 +22,8 @@ interface TreemapProps {
   index: TreeIndex;
   theme: ThemeMode;
   accentHex: string | null;
+  colorMode?: 'category' | 'age';
+  staleCutoffMs?: number;
   selectedIds: Set<number>;
   hoveredId: number | null;
   matchedIds: Set<number> | null;
@@ -64,6 +67,8 @@ export function Treemap({
   index,
   theme,
   accentHex,
+  colorMode = 'category',
+  staleCutoffMs,
   selectedIds,
   hoveredId,
   matchedIds,
@@ -189,14 +194,22 @@ export function Treemap({
         continue;
       }
 
-      // Leaf tile — soft frosted cushion aesthetic (tactical glass HUD tiles in Cyberpunk mode)
-      const pal = getTilePalette(r.node.category, theme, r.node.id);
+      // Leaf tile — soft frosted cushion aesthetic (or age heatmap when toggled)
+      const nowMs = Date.now();
+      const pal =
+        colorMode === 'age'
+          ? getAgeTilePalette(r.node.modified, nowMs, theme, r.node.id)
+          : getTilePalette(r.node.category, theme, r.node.id);
+      const isStaleMatch =
+        colorMode === 'age' && staleCutoffMs !== undefined
+          ? r.node.modified > 0 && r.node.modified <= staleCutoffMs
+          : true;
       const radius = isCyber
         ? Math.min(5, Math.max(2, Math.min(r.w, r.h) * 0.14))
         : Math.min(8, Math.max(2.5, Math.min(r.w, r.h) * 0.16));
 
       ctx.save();
-      ctx.globalAlpha = matched ? 1 : 0.18;
+      ctx.globalAlpha = !matched ? 0.18 : colorMode === 'age' && !isStaleMatch ? 0.54 : 1;
 
       // Subtle vertical cushion gradient
       const grad = ctx.createLinearGradient(r.x, r.y, r.x, r.y + r.h);
@@ -295,7 +308,7 @@ export function Treemap({
 
       ctx.restore();
     }
-  }, [rects, size.w, size.h, theme, accentHex, hoveredId, selectedIds, matchedIds]);
+  }, [rects, size.w, size.h, theme, accentHex, colorMode, staleCutoffMs, hoveredId, selectedIds, matchedIds]);
 
   function hitTest(clientX: number, clientY: number): TreemapRect | null {
     const canvas = canvasRef.current;
