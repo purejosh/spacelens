@@ -23,6 +23,7 @@ import type {
   ArchiveTarget,
   ArchivedItem,
   PausedRestore,
+  QueuedTransfer,
 } from '../types/disk';
 import { formatBytes, formatRelativeDate } from '../lib/categories';
 import type { ThemeCopy } from '../lib/themeCopy';
@@ -41,6 +42,7 @@ interface ArchivedViewProps {
   items: ArchivedItem[];
   targets: ArchiveTarget[];
   activeTransfers: Record<string, ArchiveProgress>;
+  queuedTransfers?: QueuedTransfer[];
   pausedRestores: Record<string, PausedRestore>;
   isRefreshing: boolean;
   copy: ThemeCopy;
@@ -54,6 +56,7 @@ interface ArchivedViewProps {
   onDiscardInterrupted: (item: ArchivedItem) => void;
   onResumePausedRestore: (paused: PausedRestore) => void;
   onDiscardPausedRestore: (paused: PausedRestore) => void;
+  onRemoveQueued?: (queueId: string) => void;
   onCancelTransfer: (item: ArchivedItem) => void;
   onBreakAssociation: (item: ArchivedItem) => void;
   onCopyPath: (path: string) => void;
@@ -88,6 +91,7 @@ export function ArchivedView({
   items,
   targets,
   activeTransfers,
+  queuedTransfers = [],
   pausedRestores,
   isRefreshing,
   copy,
@@ -101,6 +105,7 @@ export function ArchivedView({
   onDiscardInterrupted,
   onResumePausedRestore,
   onDiscardPausedRestore,
+  onRemoveQueued,
   onCancelTransfer,
   onBreakAssociation,
   onCopyPath,
@@ -347,17 +352,20 @@ export function ArchivedView({
 
   function renderRow(item: ArchivedItem) {
     const prog = getItemProgress(item);
+    const queued = !prog ? queuedTransfers.find((q) => q.itemId === item.id) : undefined;
     const pausedRestore = !prog ? pausedRestores[item.id] : undefined;
     const isRestoring = prog?.op === 'restore';
-    const isTransferring = item.status === 'in_progress' || Boolean(prog);
-    const isInterrupted = !isTransferring && item.status === 'interrupted';
-    const isPausedRestore = !isTransferring && Boolean(pausedRestore);
+    const isTransferring = !queued && (item.status === 'in_progress' || Boolean(prog));
+    const isInterrupted = !isTransferring && !queued && item.status === 'interrupted';
+    const isPausedRestore = !isTransferring && !queued && Boolean(pausedRestore);
     const isVerifying = Boolean(isTransferring && prog?.phase === 'verifying');
-    const meta = isRestoring
-      ? { label: 'Restoring', className: 'status-pill progress' }
-      : isPausedRestore
-        ? { label: 'Restore paused', className: 'status-pill interrupted' }
-        : statusMeta(item.status, copy);
+    const meta = queued
+      ? { label: 'Queued', className: 'status-pill neutral' }
+      : isRestoring
+        ? { label: 'Restoring', className: 'status-pill progress' }
+        : isPausedRestore
+          ? { label: 'Restore paused', className: 'status-pill interrupted' }
+          : statusMeta(item.status, copy);
 
     const statusLabel = isTransferring
       ? prog?.stopping === 'pausing'
@@ -384,13 +392,15 @@ export function ArchivedView({
       item.status === 'offline_root' && isUncPath(item.targetRootPath)
         ? 'Share unreachable — if it requires a password, save its credentials in Windows Credential Manager.'
         : undefined;
-    const rowTitle = isVerifying
-      ? 'Verifying resume checkpoint against target disk…'
-      : isPausedRestore && pausedRestore
-        ? `${pct}% restored (${formatBytes(pausedRestore.bytesCopied)} / ${formatBytes(pausedRestore.totalBytes)}) — click ${copy.resume} to continue`
-        : isInterrupted && item.bytesCopied && item.sizeBytes > 0
-          ? `${pct}% transferred (${formatBytes(item.bytesCopied)} / ${formatBytes(item.sizeBytes)}) — click ${copy.resume} to continue`
-          : offlineTip;
+    const rowTitle = queued
+      ? 'Queued — waiting for an open transfer slot'
+      : isVerifying
+        ? 'Verifying resume checkpoint against target disk…'
+        : isPausedRestore && pausedRestore
+          ? `${pct}% restored (${formatBytes(pausedRestore.bytesCopied)} / ${formatBytes(pausedRestore.totalBytes)}) — click ${copy.resume} to continue`
+          : isInterrupted && item.bytesCopied && item.sizeBytes > 0
+            ? `${pct}% transferred (${formatBytes(item.bytesCopied)} / ${formatBytes(item.sizeBytes)}) — click ${copy.resume} to continue`
+            : offlineTip;
     const isStopping = Boolean(prog?.stopping);
     const barDirectionClass = isRestoring || isPausedRestore ? 'restore' : '';
     return (
@@ -424,7 +434,7 @@ export function ArchivedView({
         <div className="archive-num-cell mono">{formatBytes(item.sizeBytes)}</div>
         <div className="archive-num-cell hide-md">{formatRelativeDate(item.archivedAt)}</div>
         <div className="archive-status-cell">
-          {isTransferring || isInterrupted || isPausedRestore ? (
+          {isTransferring || isInterrupted || isPausedRestore || queued ? (
             <button
               type="button"
               className={`${meta.className} clickable`}
@@ -440,14 +450,27 @@ export function ArchivedView({
           )}
         </div>
         <div className="archive-action-cell">
-          {renderActionCell(
-            item,
-            isTransferring,
-            isRestoring,
-            isInterrupted,
-            isPausedRestore,
-            pausedRestore,
-            isStopping,
+          {queued && onRemoveQueued ? (
+            <div className="split-action-btn single">
+              <button
+                type="button"
+                className="split-action-main"
+                title="Remove from transfer queue"
+                onClick={() => onRemoveQueued(queued.id)}
+              >
+                Remove
+              </button>
+            </div>
+          ) : (
+            renderActionCell(
+              item,
+              isTransferring,
+              isRestoring,
+              isInterrupted,
+              isPausedRestore,
+              pausedRestore,
+              isStopping,
+            )
           )}
         </div>
         {(isTransferring || ((isInterrupted || isPausedRestore) && rawPct > 0)) && (

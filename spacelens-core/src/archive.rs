@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -1065,6 +1066,70 @@ impl<'a> ResumeCtx<'a> {
     }
 }
 
+/// Live, thread-safe aggregate bandwidth limiter shared across active transfers.
+/// Setting `bytes_per_sec` to `0` disables throttling immediately (including for
+/// transfers that are already in flight).
+pub struct BandwidthLimiter {
+    bytes_per_sec: AtomicU64,
+    next_slot: Mutex<Instant>,
+}
+
+impl BandwidthLimiter {
+    pub fn new(bytes_per_sec: u64) -> Self {
+        Self {
+            bytes_per_sec: AtomicU64::new(bytes_per_sec),
+            next_slot: Mutex::new(Instant::now()),
+        }
+    }
+
+    pub fn set_bytes_per_sec(&self, bytes_per_sec: u64) {
+        self.bytes_per_sec.store(bytes_per_sec, Ordering::Relaxed);
+        if bytes_per_sec == 0 {
+            if let Ok(mut next) = self.next_slot.lock() {
+                *next = Instant::now();
+            }
+        }
+    }
+
+    pub fn bytes_per_sec(&self) -> u64 {
+        self.bytes_per_sec.load(Ordering::Relaxed)
+    }
+
+    pub fn throttle(&self, bytes: u64, cancel: &AtomicBool, pause: &AtomicBool) {
+        if bytes == 0 {
+            return;
+        }
+        let limit = self.bytes_per_sec.load(Ordering::Relaxed);
+        if limit == 0 {
+            return;
+        }
+        let slice_dur = Duration::from_secs_f64((bytes as f64) / (limit as f64));
+        let wait_until = {
+            let mut next = self.next_slot.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            let base = if *next > now { *next } else { now };
+            // Cap accumulated sleep debt so live limit increases respond promptly.
+            let target = (base + slice_dur).min(now + Duration::from_millis(500));
+            *next = target;
+            target
+        };
+        loop {
+            if cancel.load(Ordering::Relaxed)
+                || pause.load(Ordering::Relaxed)
+                || self.bytes_per_sec.load(Ordering::Relaxed) == 0
+            {
+                break;
+            }
+            let now = Instant::now();
+            if now >= wait_until {
+                break;
+            }
+            let rem = wait_until - now;
+            std::thread::sleep(rem.min(Duration::from_millis(35)));
+        }
+    }
+}
+
 struct CopyTracker<'a> {
     item_id: &'a str,
     op: &'a str,
@@ -1080,6 +1145,7 @@ struct CopyTracker<'a> {
     speed_bps: f64,
     cancel: &'a AtomicBool,
     pause: &'a AtomicBool,
+    limiter: Option<&'a BandwidthLimiter>,
     on_progress: &'a mut dyn FnMut(ArchiveProgress),
 }
 
@@ -1324,6 +1390,9 @@ fn copy_file_resumable(
             let delta = (end - written) as u64;
             written = end;
             tracker.bytes_copied += delta;
+            if let Some(limiter) = tracker.limiter {
+                limiter.throttle(delta, tracker.cancel, tracker.pause);
+            }
             if let Some(ctx) = resume_ctx.as_deref_mut() {
                 if ctx.last_db_save.elapsed().as_millis() >= CHECKPOINT_INTERVAL_MS {
                     ctx.save_progress(tracker.bytes_copied, tracker.files_copied, None);
@@ -1508,6 +1577,29 @@ pub fn archive_item_resumable<F>(
     target_root_id: &str,
     cancel: &AtomicBool,
     pause: &AtomicBool,
+    on_progress: F,
+) -> Result<ArchivedItem, String>
+where
+    F: FnMut(ArchiveProgress),
+{
+    archive_item_resumable_limited(
+        db_path,
+        source_path,
+        target_root_id,
+        cancel,
+        pause,
+        None,
+        on_progress,
+    )
+}
+
+pub fn archive_item_resumable_limited<F>(
+    db_path: &Path,
+    source_path: &str,
+    target_root_id: &str,
+    cancel: &AtomicBool,
+    pause: &AtomicBool,
+    limiter: Option<&BandwidthLimiter>,
     mut on_progress: F,
 ) -> Result<ArchivedItem, String>
 where
@@ -1603,6 +1695,7 @@ where
         },
         cancel,
         pause,
+        limiter,
         &mut on_progress,
     )
 }
@@ -1616,6 +1709,20 @@ pub fn resume_archive_item<F>(
     item_id: &str,
     cancel: &AtomicBool,
     pause: &AtomicBool,
+    on_progress: F,
+) -> Result<ArchivedItem, String>
+where
+    F: FnMut(ArchiveProgress),
+{
+    resume_archive_item_limited(db_path, item_id, cancel, pause, None, on_progress)
+}
+
+pub fn resume_archive_item_limited<F>(
+    db_path: &Path,
+    item_id: &str,
+    cancel: &AtomicBool,
+    pause: &AtomicBool,
+    limiter: Option<&BandwidthLimiter>,
     mut on_progress: F,
 ) -> Result<ArchivedItem, String>
 where
@@ -1734,6 +1841,7 @@ where
         },
         cancel,
         pause,
+        limiter,
         &mut on_progress,
     )
 }
@@ -1758,6 +1866,7 @@ fn run_archive_transfer(
     job: ArchiveJob,
     cancel: &AtomicBool,
     pause: &AtomicBool,
+    limiter: Option<&BandwidthLimiter>,
     on_progress: &mut dyn FnMut(ArchiveProgress),
 ) -> Result<ArchivedItem, String> {
     let src = Path::new(&job.source_path);
@@ -1799,6 +1908,7 @@ fn run_archive_transfer(
         speed_bps: 0.0,
         cancel,
         pause,
+        limiter,
         on_progress,
     };
     if let Some(cp) = resume_ctx.checkpoint.as_ref().filter(|c| c.bytes_copied > 0) {
@@ -1981,6 +2091,31 @@ pub fn restore_item_resumable<F>(
     custom_dest_dir: Option<&str>,
     cancel: &AtomicBool,
     pause: &AtomicBool,
+    on_progress: F,
+) -> Result<RestoreResponse, String>
+where
+    F: FnMut(ArchiveProgress),
+{
+    restore_item_resumable_limited(
+        db_path,
+        item_id,
+        conflict_mode,
+        custom_dest_dir,
+        cancel,
+        pause,
+        None,
+        on_progress,
+    )
+}
+
+pub fn restore_item_resumable_limited<F>(
+    db_path: &Path,
+    item_id: &str,
+    conflict_mode: RestoreConflictMode,
+    custom_dest_dir: Option<&str>,
+    cancel: &AtomicBool,
+    pause: &AtomicBool,
+    limiter: Option<&BandwidthLimiter>,
     mut on_progress: F,
 ) -> Result<RestoreResponse, String>
 where
@@ -2085,6 +2220,7 @@ where
         speed_bps: 0.0,
         cancel,
         pause,
+        limiter,
         on_progress: &mut on_progress,
     };
     if let Some(cp) = checkpoint.as_ref().filter(|c| c.bytes_copied > 0) {
@@ -2854,5 +2990,33 @@ mod tests {
         assert!(Path::new(&archived2.target_full_path).exists());
 
         let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn bandwidth_limiter_throttles_and_wakes_on_cancel() {
+        let cancel = AtomicBool::new(false);
+        let pause = AtomicBool::new(false);
+        let limiter = BandwidthLimiter::new(0);
+
+        let t0 = Instant::now();
+        limiter.throttle(10 * 1024 * 1024, &cancel, &pause);
+        assert!(t0.elapsed() < Duration::from_millis(50), "0 limit must not throttle");
+
+        // 1 MiB/s throttling 256 KiB should wait roughly ~250ms.
+        limiter.set_bytes_per_sec(1024 * 1024);
+        let t1 = Instant::now();
+        limiter.throttle(256 * 1024, &cancel, &pause);
+        assert!(
+            t1.elapsed() >= Duration::from_millis(180),
+            "expected ~250ms delay, got {:?}",
+            t1.elapsed()
+        );
+
+        // Cancelled token must wake immediately even with a strict limit.
+        limiter.set_bytes_per_sec(1024);
+        cancel.store(true, Ordering::Relaxed);
+        let t2 = Instant::now();
+        limiter.throttle(1024 * 1024, &cancel, &pause);
+        assert!(t2.elapsed() < Duration::from_millis(50), "cancel must wake immediately");
     }
 }

@@ -1,17 +1,19 @@
 import { useEffect, useState } from 'react';
-import { Archive, ArrowLeftRight, Pause, Play, RotateCcw, Trash2, X } from 'lucide-react';
-import type { ArchiveProgress, ArchivedItem, PausedRestore } from '../types/disk';
+import { Archive, ArrowLeftRight, Clock, Pause, Play, RotateCcw, Trash2, X } from 'lucide-react';
+import type { ArchiveProgress, ArchivedItem, PausedRestore, QueuedTransfer } from '../types/disk';
 import { formatBytes, formatCount, formatSpeed } from '../lib/categories';
 import type { ThemeCopy } from '../lib/themeCopy';
 
 interface TransfersModalProps {
   activeTransfers: Record<string, ArchiveProgress>;
+  queuedTransfers?: QueuedTransfer[];
   archivedItems: ArchivedItem[];
   pausedRestores: Record<string, PausedRestore>;
   copy: ThemeCopy;
   onPauseOne: (progress: ArchiveProgress) => void;
   onCancelOne: (progress: ArchiveProgress) => void;
   onCancelAll: () => void;
+  onRemoveQueued?: (queueId: string) => void;
   onResumeInterrupted: (item: ArchivedItem) => void;
   onDiscardInterrupted: (item: ArchivedItem) => void;
   onResumePausedRestore: (paused: PausedRestore) => void;
@@ -30,12 +32,14 @@ function smoothPct(copied: number, total: number, max = 100): number {
 
 export function TransfersModal({
   activeTransfers,
+  queuedTransfers = [],
   archivedItems,
   pausedRestores,
   copy,
   onPauseOne,
   onCancelOne,
   onCancelAll,
+  onRemoveQueued,
   onResumeInterrupted,
   onDiscardInterrupted,
   onResumePausedRestore,
@@ -61,14 +65,15 @@ export function TransfersModal({
   }, [anyStopping]);
 
   const activeIds = new Set(entries.map(([, p]) => p.itemId).filter(Boolean));
+  const queuedItemIds = new Set(queuedTransfers.map((q) => q.itemId).filter(Boolean));
   const interruptedItems = archivedItems.filter(
-    (i) => i.status === 'interrupted' && !activeIds.has(i.id),
+    (i) => i.status === 'interrupted' && !activeIds.has(i.id) && !queuedItemIds.has(i.id),
   );
   const pausedRestoreList = Object.values(pausedRestores).filter(
-    (pr) => !activeIds.has(pr.item.id),
+    (pr) => !activeIds.has(pr.item.id) && !queuedItemIds.has(pr.item.id),
   );
   const pausedCount = interruptedItems.length + pausedRestoreList.length;
-  const totalCount = entries.length + pausedCount;
+  const totalCount = entries.length + queuedTransfers.length + pausedCount;
 
   function findTargetLabel(p: ArchiveProgress): string | null {
     const match = archivedItems.find(
@@ -96,8 +101,8 @@ export function TransfersModal({
             </h2>
             <p className="modal-desc">
               {totalCount === 0
-                ? 'No active or paused transfers.'
-                : `${entries.length} active · ${pausedCount} paused / interrupted.`}
+                ? 'No active, queued, or paused transfers.'
+                : `${entries.length} active${queuedTransfers.length > 0 ? ` · ${queuedTransfers.length} queued` : ''} · ${pausedCount} paused / interrupted.`}
             </p>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close transfers dialog">
@@ -209,6 +214,51 @@ export function TransfersModal({
                   </div>
                 );
               })}
+
+              {queuedTransfers.length > 0 && (
+                <>
+                  <div className="transfer-section-label">Queued ({queuedTransfers.length})</div>
+                  {queuedTransfers.map((q) => {
+                    const name = getBasename(q.itemPath);
+                    const isRestore = q.kind === 'restore';
+                    return (
+                      <div key={q.id} className="transfer-card queued">
+                        <div className="transfer-card-top">
+                          <div className="transfer-card-title" title={q.itemPath}>
+                            <Clock size={13} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
+                            <span className="transfer-item-name">{name}</span>
+                            <span className="transfer-op-tag">
+                              {isRestore
+                                ? q.targetLabel
+                                  ? `Restore from ${q.targetLabel}`
+                                  : 'Restore'
+                                : q.targetLabel
+                                  ? `${q.kind === 'resume' ? copy.resume : copy.archiveTo} ${q.targetLabel}`
+                                  : copy.archiveTo}
+                            </span>
+                          </div>
+                          {onRemoveQueued && (
+                            <div className="transfer-card-actions">
+                              <button
+                                type="button"
+                                className="scan-cancel-inline"
+                                onClick={() => onRemoveQueued(q.id)}
+                                title="Remove from transfer queue"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <div className="transfer-card-meta mono">
+                          <span>{formatBytes(q.totalBytes)}</span>
+                          <span className="transfer-files">Waiting for open slot</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
 
               {pausedCount > 0 && (
                 <>

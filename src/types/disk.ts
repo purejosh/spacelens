@@ -195,5 +195,20 @@ export type RestoreResponse =
       existingPath: string;
       isDir: boolean;
     };
-
+export interface QueuedTransfer {
+  id: string;
+  kind: 'archive' | 'resume' | 'restore';
+  itemPath: string;
+  totalBytes: number;
+  totalFiles: number;
+  targetLabel?: string;
+  targetId?: string;
+  itemId?: string;
+  item?: ArchivedItem;
+  conflictMode?: RestoreConflictMode;
+  customDestDir?: string;
+  initialBytes?: number;
+  isDir?: boolean;
+  enqueuedAt: number;
+}
 

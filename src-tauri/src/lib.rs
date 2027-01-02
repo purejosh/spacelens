@@ -8,7 +8,8 @@ use tauri::{
 };
 
 use spacelens_core::archive::{
-    self, ArchiveProgress, ArchiveTarget, ArchivedItem, RestoreConflictMode, RestoreResponse,
+    self, ArchiveProgress, ArchiveTarget, ArchivedItem, BandwidthLimiter, RestoreConflictMode,
+    RestoreResponse,
 };
 use spacelens_core::models::{DriveInfo, ScanProgress, ScanResult};
 use spacelens_core::trash::DeleteItemResult;
@@ -34,6 +35,7 @@ impl TransferControl {
 struct ArchiveState {
     db_path: PathBuf,
     active_transfers: Arc<Mutex<HashMap<String, Arc<TransferControl>>>>,
+    limiter: Arc<BandwidthLimiter>,
 }
 
 #[tauri::command]
@@ -225,18 +227,20 @@ async fn archive_item(
     }
 
     let ctrl_worker = Arc::clone(&ctrl);
+    let limiter_worker = Arc::clone(&state.limiter);
     let transfers_ref = Arc::clone(&state.active_transfers);
     let reg_id_worker = Arc::clone(&registered_id);
     let app_emit = app.clone();
     let src_for_worker = source_path.clone();
 
     let result = tauri::async_runtime::spawn_blocking(move || {
-        archive::archive_item_resumable(
+        archive::archive_item_resumable_limited(
             &db,
             &src_for_worker,
             &target_root_id,
             &ctrl_worker.cancel,
             &ctrl_worker.pause,
+            Some(&limiter_worker),
             |progress: ArchiveProgress| {
                 if let Ok(mut id_guard) = reg_id_worker.lock() {
                     if id_guard.is_none() {
@@ -282,14 +286,16 @@ async fn resume_archive_item(
     }
 
     let ctrl_worker = Arc::clone(&ctrl);
+    let limiter_worker = Arc::clone(&state.limiter);
     let item_id_worker = item_id.clone();
 
     let result = tauri::async_runtime::spawn_blocking(move || {
-        archive::resume_archive_item(
+        archive::resume_archive_item_limited(
             &db,
             &item_id_worker,
             &ctrl_worker.cancel,
             &ctrl_worker.pause,
+            Some(&limiter_worker),
             |progress: ArchiveProgress| {
                 let _ = app.emit("archive-progress", &progress);
             },
@@ -322,16 +328,18 @@ async fn restore_item(
     }
 
     let ctrl_worker = Arc::clone(&ctrl);
+    let limiter_worker = Arc::clone(&state.limiter);
     let item_id_worker = item_id.clone();
 
     let result = tauri::async_runtime::spawn_blocking(move || {
-        archive::restore_item_resumable(
+        archive::restore_item_resumable_limited(
             &db,
             &item_id_worker,
             conflict_mode,
             custom_dest_dir.as_deref(),
             &ctrl_worker.cancel,
             &ctrl_worker.pause,
+            Some(&limiter_worker),
             |progress: ArchiveProgress| {
                 let _ = app.emit("archive-progress", &progress);
             },
@@ -566,6 +574,14 @@ fn get_os_scale(window: WebviewWindow) -> f64 {
         .unwrap_or(1.0)
 }
 
+#[tauri::command]
+fn set_bandwidth_limit(state: State<'_, ArchiveState>, mb_per_sec: u64) -> u64 {
+    let clamped = mb_per_sec.min(1000);
+    // Use binary MiB/s to match SpaceLens's transfer speed display (`formatSpeed`).
+    state.limiter.set_bytes_per_sec(clamped.saturating_mul(1024 * 1024));
+    clamped
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -575,6 +591,7 @@ pub fn run() {
         .manage(ArchiveState {
             db_path: archive::default_db_path(),
             active_transfers: Arc::new(Mutex::new(HashMap::new())),
+            limiter: Arc::new(BandwidthLimiter::new(0)),
         })
         .setup(|app| {
             fit_window_to_work_area(app.handle());
@@ -605,6 +622,7 @@ pub fn run() {
             get_system_accent_color,
             get_os_scale,
             set_ui_zoom,
+            set_bandwidth_limit,
             list_drives,
             cancel_scan,
             scan_drive,

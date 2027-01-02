@@ -1,0 +1,228 @@
+import {
+  ArrowLeft,
+  ExternalLink,
+  HardDrive,
+  RefreshCw,
+  Server,
+  ShieldCheck,
+  Usb,
+  Zap,
+} from 'lucide-react';
+import type { DriveInfo } from '../types/disk';
+import { formatBytes } from '../lib/categories';
+
+interface DisksViewProps {
+  drives: DriveInfo[];
+  activeDrive: DriveInfo | null;
+  isAdmin: boolean;
+  onRefresh: () => void;
+  onSelectDrive: (drive: DriveInfo) => void;
+  onOpenPath: (path: string) => void;
+  onBack: () => void;
+}
+
+function DiskIcon({ drive, size = 18 }: { drive: DriveInfo; size?: number }) {
+  if (drive.isRemovable) return <Usb size={size} strokeWidth={1.8} />;
+  if (drive.driveKind === 'Network') return <Server size={size} strokeWidth={1.75} />;
+  return <HardDrive size={size} strokeWidth={1.8} />;
+}
+
+export function DisksView({
+  drives,
+  activeDrive,
+  isAdmin,
+  onRefresh,
+  onSelectDrive,
+  onOpenPath,
+  onBack,
+}: DisksViewProps) {
+  const knownCapacityDrives = drives.filter((d) => d.totalBytes > 0);
+  const totalBytes = knownCapacityDrives.reduce((acc, d) => acc + d.totalBytes, 0);
+  const usedBytes = knownCapacityDrives.reduce((acc, d) => acc + d.usedBytes, 0);
+  const freeBytes = knownCapacityDrives.reduce((acc, d) => acc + d.freeBytes, 0);
+  const usedPct = totalBytes > 0 ? Math.min(100, Math.round((usedBytes / totalBytes) * 100)) : 0;
+
+  return (
+    <section className="archived-view glass-panel disks-view" aria-label="All mounted disks">
+      <div className="disks-header">
+        <div className="disks-title-group">
+          <div className="disks-title-row">
+            <button
+              type="button"
+              id="disks-back-btn"
+              className="disks-back-btn"
+              onClick={onBack}
+              title="Back to Explorer"
+              aria-label="Back to Explorer"
+            >
+              <ArrowLeft size={14} />
+            </button>
+            <h2 className="archived-title">All Disks</h2>
+            <span className="status-pill neutral mono">{drives.length} mounted</span>
+            {isAdmin && (
+              <span className="status-pill healthy" title="Elevated — NTFS $MFT direct read enabled">
+                <ShieldCheck size={11} />
+                Elevated
+              </span>
+            )}
+          </div>
+          <p className="disks-subtitle">
+            Detailed overview of mounted drives, filesystems, volume serials, and scan engines.
+          </p>
+        </div>
+
+        <div className="disks-actions">
+          <button
+            type="button"
+            id="disks-refresh-btn"
+            className="modal-btn secondary"
+            onClick={onRefresh}
+            title="Refresh mounted disks"
+          >
+            <RefreshCw size={13.5} />
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {knownCapacityDrives.length > 0 && (
+        <div className="disks-summary-grid">
+          <div className="disks-kpi">
+            <span className="disks-kpi-label">Combined Capacity</span>
+            <span className="disks-kpi-value mono">{formatBytes(totalBytes)}</span>
+          </div>
+          <div className="disks-kpi">
+            <span className="disks-kpi-label">Total Used</span>
+            <span className="disks-kpi-value mono">
+              {formatBytes(usedBytes)} <span className="disks-kpi-sub">({usedPct}%)</span>
+            </span>
+          </div>
+          <div className="disks-kpi">
+            <span className="disks-kpi-label">Total Free</span>
+            <span className="disks-kpi-value mono">{formatBytes(freeBytes)}</span>
+          </div>
+          <div className="disks-kpi">
+            <span className="disks-kpi-label">MFT-Ready Volumes</span>
+            <span className="disks-kpi-value mono">
+              {drives.filter((d) => d.supportsMft).length} / {drives.length}
+            </span>
+          </div>
+        </div>
+      )}
+
+      <div className="disks-grid" role="list" aria-label="Mounted drives">
+        {drives.length === 0 ? (
+          <div className="target-empty">No mounted disks detected.</div>
+        ) : (
+          drives.map((drive) => {
+            const hasCap = drive.totalBytes > 0;
+            const pct = hasCap
+              ? Math.min(100, Math.round((drive.usedBytes / drive.totalBytes) * 100))
+              : 0;
+            const isActive = activeDrive?.id === drive.id;
+            const tone = pct >= 90 ? 'critical' : pct >= 75 ? 'warn' : 'ok';
+
+            return (
+              <article
+                key={drive.id}
+                role="listitem"
+                className={`disk-card ${isActive ? 'active' : ''}`}
+              >
+                <div className="disk-card-top">
+                  <div className="disk-card-id">
+                    <div className={`disk-card-icon ${drive.isRemovable ? 'usb' : ''}`}>
+                      <DiskIcon drive={drive} size={18} />
+                    </div>
+                    <div className="disk-card-titles">
+                      <div className="disk-card-name">
+                        <span>{drive.label}</span>
+                        {drive.id.length === 1 && (
+                          <span className="disk-letter-tag mono">{drive.id}:</span>
+                        )}
+                        {isActive && <span className="disk-current-tag">Active</span>}
+                      </div>
+                      <span className="disk-card-path mono" title={drive.path}>
+                        {drive.path}
+                      </span>
+                    </div>
+                  </div>
+                  {drive.supportsMft ? (
+                    <span className="mft-pill" title="Direct NTFS Master File Table scanning">
+                      <Zap size={9} fill="currentColor" strokeWidth={0} />
+                      MFT
+                    </span>
+                  ) : (
+                    <span className="status-pill neutral">Standard</span>
+                  )}
+                </div>
+
+                {hasCap ? (
+                  <div className="disk-card-meter-block">
+                    <div className="disk-card-meter">
+                      <div
+                        className={`disk-card-meter-fill ${tone}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <div className="disk-card-meter-meta mono">
+                      <span>
+                        {formatBytes(drive.usedBytes)} used · {formatBytes(drive.freeBytes)} free
+                      </span>
+                      <span>
+                        {pct}% of {formatBytes(drive.totalBytes)}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="disk-card-meter-block">
+                    <div className="disk-card-meter-meta mono">
+                      <span>Capacity unavailable on this mount</span>
+                    </div>
+                  </div>
+                )}
+
+                <dl className="disk-meta-grid">
+                  <div>
+                    <dt>Type</dt>
+                    <dd>{drive.driveKind}</dd>
+                  </div>
+                  <div>
+                    <dt>Filesystem</dt>
+                    <dd className="mono">{drive.fsType || 'Unknown'}</dd>
+                  </div>
+                  <div>
+                    <dt>Volume Serial</dt>
+                    <dd className="mono">{drive.volumeSerial ?? '—'}</dd>
+                  </div>
+                  <div>
+                    <dt>Scan Engine</dt>
+                    <dd>{drive.supportsMft ? 'NTFS $MFT' : 'Parallel Walker'}</dd>
+                  </div>
+                </dl>
+
+                <div className="disk-card-actions">
+                  <button
+                    type="button"
+                    className="modal-btn primary disk-scan-btn"
+                    onClick={() => onSelectDrive(drive)}
+                  >
+                    {isActive ? 'Open Scan' : 'Scan Disk'}
+                  </button>
+                  <button
+                    type="button"
+                    className="modal-btn secondary"
+                    onClick={() => onOpenPath(drive.path)}
+                    title={`Open ${drive.path} in file manager`}
+                  >
+                    <ExternalLink size={13} />
+                    Open
+                  </button>
+                </div>
+              </article>
+            );
+          })
+        )}
+      </div>
+    </section>
+  );
+}

@@ -8,6 +8,7 @@ export interface ThemeMeta {
   group: ThemeGroup;
   base: 'light' | 'dark';
   swatches: [string, string, string];
+  isPro?: boolean;
 }
 
 export const THEME_LIST: ThemeMeta[] = [
@@ -24,6 +25,7 @@ export const THEME_LIST: ThemeMeta[] = [
     group: 'Light',
     base: 'light',
     swatches: ['#fdf6e3', '#268bd2', '#b58900'],
+    isPro: true,
   },
   {
     id: 'dark',
@@ -38,6 +40,7 @@ export const THEME_LIST: ThemeMeta[] = [
     group: 'Dark',
     base: 'dark',
     swatches: ['#2b2b2b', '#4a88c7', '#cc7832'],
+    isPro: true,
   },
   {
     id: 'dracula',
@@ -45,6 +48,7 @@ export const THEME_LIST: ThemeMeta[] = [
     group: 'Dark',
     base: 'dark',
     swatches: ['#282a36', '#bd93f9', '#ff79c6'],
+    isPro: true,
   },
   {
     id: 'nord',
@@ -52,6 +56,7 @@ export const THEME_LIST: ThemeMeta[] = [
     group: 'Dark',
     base: 'dark',
     swatches: ['#2e3440', '#88c0d0', '#a3be8c'],
+    isPro: true,
   },
   {
     id: 'catppuccin',
@@ -59,6 +64,7 @@ export const THEME_LIST: ThemeMeta[] = [
     group: 'Dark',
     base: 'dark',
     swatches: ['#1e1e2e', '#cba6f7', '#89b4fa'],
+    isPro: true,
   },
   {
     id: 'onedark',
@@ -66,6 +72,7 @@ export const THEME_LIST: ThemeMeta[] = [
     group: 'Dark',
     base: 'dark',
     swatches: ['#282c34', '#61afef', '#e06c75'],
+    isPro: true,
   },
   {
     id: 'cyberpunk',
@@ -73,6 +80,7 @@ export const THEME_LIST: ThemeMeta[] = [
     group: 'Special',
     base: 'dark',
     swatches: ['#070b11', '#ffe600', '#2ce0f0'],
+    isPro: true,
   },
 ];
 

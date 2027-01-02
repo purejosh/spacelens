@@ -517,3 +517,15 @@ export async function getOsScale(): Promise<number> {
   return typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
 }
 
+export async function setBandwidthLimit(mbPerSec: number): Promise<number> {
+  const clamped = Math.max(0, Math.min(1000, Math.round(mbPerSec)));
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<number>('set_bandwidth_limit', { mbPerSec: clamped });
+    } catch {
+      return clamped;
+    }
+  }
+  return clamped;
+}

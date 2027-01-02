@@ -20,7 +20,7 @@ import { formatBytes } from '../lib/categories';
 import { isTauriRuntime } from '../lib/backend';
 import type { ThemeCopy } from '../lib/themeCopy';
 
-export type AppView = 'explorer' | 'archived';
+export type AppView = 'explorer' | 'archived' | 'disks';
 
 function DriveKindIcon({ drive, size = 14 }: { drive: DriveInfo | null; size?: number }) {
   if (drive?.isRemovable) return <Usb size={size} strokeWidth={1.9} />;
@@ -45,6 +45,7 @@ interface TopBarProps {
   theme: ThemeMode;
   copy?: ThemeCopy;
   onViewChange: (view: AppView) => void;
+  onOpenAllDisks: () => void;
   onOpenSettings: () => void;
   onSelectDrive: (drive: DriveInfo) => void;
   onRefreshDrives?: () => void;
@@ -75,6 +76,7 @@ export function TopBar({
   theme,
   copy,
   onViewChange,
+  onOpenAllDisks,
   onOpenSettings,
   onSelectDrive,
   onRefreshDrives,
@@ -302,6 +304,22 @@ export function TopBar({
                   </button>
                 );
               })}
+              <div className="drive-popover-sep" role="separator" />
+              <button
+                type="button"
+                id="see-all-disks-btn"
+                className="drive-see-all-btn"
+                onClick={() => {
+                  setDriveMenuOpen(false);
+                  onOpenAllDisks();
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                  <HardDrive size={13.5} />
+                  See all disks…
+                </span>
+                <ChevronRight size={13} opacity={0.65} />
+              </button>
             </div>
           )}
         </div>

@@ -12,6 +12,7 @@ import type {
   FlatFileEntry,
   LayoutMode,
   PausedRestore,
+  QueuedTransfer,
   RestoreConflictMode,
   ScanProgress,
   ScanResult,
@@ -26,6 +27,7 @@ import {
   detectFallbackPlatform,
   discardInterruptedArchive,
   discardRestorePartial,
+  fetchAdminStatus,
   fetchDrives,
   fetchPlatform,
   fetchSystemAccentColor,
@@ -43,6 +45,7 @@ import {
   resumeArchiveItem,
   revealInFileManager,
   runDriveScan,
+  setBandwidthLimit,
   setUiZoom,
   trashItems,
   updateArchiveTarget,
@@ -67,6 +70,7 @@ import { TreeTable } from './components/TreeTable';
 import { InspectorRail, type RailTab } from './components/InspectorRail';
 import { ContextMenu, type ContextMenuState } from './components/ContextMenu';
 import { ArchivedView } from './components/ArchivedView';
+import { DisksView } from './components/DisksView';
 import { ArchiveSettingsModal } from './components/ArchiveSettingsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TransfersModal } from './components/TransfersModal';
@@ -152,11 +156,36 @@ function getInitialUiScale(): number {
   return 100;
 }
 
+function getInitialBandwidthLimit(): number {
+  try {
+    const raw = localStorage.getItem('spacelens-bw-limit-mb');
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) return Math.min(1000, Math.round(n));
+  } catch {
+    // ignore storage errors
+  }
+  return 0;
+}
+
+function getInitialMaxConcurrent(): number {
+  try {
+    const raw = localStorage.getItem('spacelens-max-concurrent');
+    const n = Number.parseInt(raw ?? '', 10);
+    if (Number.isFinite(n) && n >= 1 && n <= 20) return n;
+  } catch {
+    // ignore storage errors
+  }
+  return 3;
+}
+
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [uiScale, setUiScale] = useState<number>(getInitialUiScale);
   const [osScale, setOsScale] = useState<number>(1);
   const uiScaleRef = useRef<number>(uiScale);
+  const [bandwidthLimitMb, setBandwidthLimitMb] = useState<number>(getInitialBandwidthLimit);
+  const [maxConcurrentTransfers, setMaxConcurrentTransfers] = useState<number>(getInitialMaxConcurrent);
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [platform, setPlatform] = useState<AppPlatform>(detectFallbackPlatform);
   const [systemAccent, setSystemAccent] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<AppView>('explorer');
@@ -189,6 +218,7 @@ export function App() {
   const [archiveTargets, setArchiveTargets] = useState<ArchiveTarget[]>([]);
   const [archivedItems, setArchivedItems] = useState<ArchivedItem[]>([]);
   const [activeTransfers, setActiveTransfers] = useState<Record<string, ArchiveProgress>>({});
+  const [queuedTransfers, setQueuedTransfers] = useState<QueuedTransfer[]>([]);
   const [pausedRestores, setPausedRestores] = useState<Record<string, PausedRestore>>({});
   const [isRefreshingArchive, setIsRefreshingArchive] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -219,6 +249,10 @@ export function App() {
   const activeViewRef = useRef<AppView>('explorer');
   const disconnectedDriveRef = useRef<DisconnectedDriveState | null>(null);
   const activeTransfersRef = useRef<Record<string, ArchiveProgress>>({});
+  const inFlightKeysRef = useRef<Set<string>>(new Set());
+  const queuedTransfersRef = useRef<QueuedTransfer[]>([]);
+  const maxConcurrentRef = useRef<number>(maxConcurrentTransfers);
+  const drainQueueRef = useRef<() => void>(() => {});
   const allowCloseRef = useRef(false);
 
   useEffect(() => {
@@ -236,6 +270,27 @@ export function App() {
   useEffect(() => {
     activeTransfersRef.current = activeTransfers;
   }, [activeTransfers]);
+
+  useEffect(() => {
+    queuedTransfersRef.current = queuedTransfers;
+  }, [queuedTransfers]);
+
+  useEffect(() => {
+    maxConcurrentRef.current = maxConcurrentTransfers;
+  }, [maxConcurrentTransfers]);
+
+  useEffect(() => {
+    void setBandwidthLimit(bandwidthLimitMb);
+    try {
+      localStorage.setItem('spacelens-bw-limit-mb', String(bandwidthLimitMb));
+    } catch {
+      // ignore storage errors
+    }
+  }, [bandwidthLimitMb]);
+
+  useEffect(() => {
+    void fetchAdminStatus().then(setIsAdmin).catch(() => {});
+  }, []);
 
   // Intercept OS window close (Alt+F4, taskbar close, etc.) while transfers are running.
   useEffect(() => {
@@ -748,41 +803,41 @@ export function App() {
     [scanResult, zoomId],
   );
 
-  // Archive workflow
-  const handleArchiveNode = useCallback(
-    async (node: DiskNode, path: string, targetId: string) => {
-      if (disconnectedDrive) {
-        showToast('Drive is disconnected — archiving unavailable');
-        return;
-      }
-      if (scanResult && node.id === scanResult.root.id) {
-        showToast('Cannot archive a drive root directory');
-        return;
-      }
-      const key = `archive:${path}`;
+  // Archive & transfer queue workflow
+  const executeArchiveJob = useCallback(
+    async (
+      sourcePath: string,
+      targetId: string,
+      sizeBytes: number,
+      fileCount: number,
+      isDir: boolean,
+      nodeId?: number,
+    ) => {
+      const key = `archive:${sourcePath}`;
+      inFlightKeysRef.current.add(key);
       let refreshedInProgressRow = false;
       setActiveTransfers((prev) => ({
         ...prev,
         [key]: {
           op: 'archive',
-          itemPath: path,
+          itemPath: sourcePath,
           bytesCopied: 0,
-          totalBytes: node.size,
+          totalBytes: sizeBytes,
           filesCopied: 0,
-          totalFiles: node.files,
+          totalFiles: fileCount,
         },
       }));
       try {
         const created = await archiveItem(
-          path,
+          sourcePath,
           targetId,
           (p) => {
             setActiveTransfers((prev) => ({
-            ...prev,
-            [key]: prev[key]?.stopping
-              ? { ...p, stopping: prev[key].stopping, stoppingAt: prev[key].stoppingAt, bytesPerSec: 0 }
-              : p,
-          }));
+              ...prev,
+              [key]: prev[key]?.stopping
+                ? { ...p, stopping: prev[key].stopping, stoppingAt: prev[key].stoppingAt, bytesPerSec: 0 }
+                : p,
+            }));
             if (!refreshedInProgressRow && p.itemId) {
               refreshedInProgressRow = true;
               void listArchivedItems()
@@ -790,12 +845,12 @@ export function App() {
                 .catch(() => {});
             }
           },
-          { isDir: node.isDir, sizeBytes: node.size, fileCount: node.files },
+          { isDir, sizeBytes, fileCount },
         );
-        pruneTreeAfterRemoval(new Set([node.id]), node.size);
+        if (nodeId !== undefined) pruneTreeAfterRemoval(new Set([nodeId]), sizeBytes);
         setArchivedItems((prev) => [created, ...prev.filter((i) => i.id !== created.id)]);
         showToast(
-          `Archived to ${created.targetLabel} · ${formatBytes(node.size)} freed locally`,
+          `Archived to ${created.targetLabel} · ${formatBytes(sizeBytes)} freed locally`,
         );
       } catch (err) {
         const msg = errorText(err, 'Archive failed');
@@ -804,17 +859,19 @@ export function App() {
         );
         void loadArchiveState();
       } finally {
+        inFlightKeysRef.current.delete(key);
         setActiveTransfers((prev) => {
           const next = { ...prev };
           delete next[key];
           return next;
         });
+        drainQueueRef.current();
       }
     },
-    [disconnectedDrive, scanResult, pruneTreeAfterRemoval, loadArchiveState, showToast],
+    [pruneTreeAfterRemoval, loadArchiveState, showToast],
   );
 
-  const runRestore = useCallback(
+  const executeRestoreJob = useCallback(
     async (
       item: ArchivedItem,
       mode: RestoreConflictMode,
@@ -822,6 +879,7 @@ export function App() {
       initialBytes = 0,
     ) => {
       const key = `restore:${item.id}`;
+      inFlightKeysRef.current.add(key);
       let lastProgress: ArchiveProgress = {
         itemId: item.id,
         op: 'restore',
@@ -895,14 +953,221 @@ export function App() {
           void handleRefreshArchiveHealth();
         }
       } finally {
+        inFlightKeysRef.current.delete(key);
         setActiveTransfers((prev) => {
           const next = { ...prev };
           delete next[key];
           return next;
         });
+        drainQueueRef.current();
       }
     },
     [handleRefreshArchiveHealth, showToast],
+  );
+
+  const executeResumeJob = useCallback(
+    async (item: ArchivedItem) => {
+      const key = `resume:${item.id}`;
+      inFlightKeysRef.current.add(key);
+      setArchivedItems((prev) =>
+        prev.map((i) => (i.id === item.id ? { ...i, status: 'in_progress' } : i)),
+      );
+      const initialBytes = item.bytesCopied ?? 0;
+      setActiveTransfers((prev) => ({
+        ...prev,
+        [key]: {
+          itemId: item.id,
+          op: 'archive',
+          itemPath: item.sourcePath,
+          bytesCopied: initialBytes,
+          totalBytes: item.sizeBytes,
+          filesCopied: 0,
+          totalFiles: item.fileCount,
+          resumedFromBytes: initialBytes,
+          phase: initialBytes > 0 ? 'verifying' : undefined,
+        },
+      }));
+      try {
+        const completed = await resumeArchiveItem(item.id, (p) => {
+          setActiveTransfers((prev) => {
+            const cur = prev[key];
+            const keepBytes =
+              p.phase === 'verifying' && cur && cur.bytesCopied > p.bytesCopied
+                ? cur.bytesCopied
+                : p.bytesCopied;
+            return {
+              ...prev,
+              [key]: cur?.stopping
+                ? {
+                    ...p,
+                    bytesCopied: keepBytes,
+                    stopping: cur.stopping,
+                    stoppingAt: cur.stoppingAt,
+                    bytesPerSec: 0,
+                  }
+                : { ...p, bytesCopied: keepBytes },
+            };
+          });
+        });
+        setArchivedItems((prev) => [completed, ...prev.filter((i) => i.id !== completed.id)]);
+        showToast(
+          `Resumed and archived to ${completed.targetLabel} · ${formatBytes(completed.sizeBytes)} freed locally`,
+        );
+      } catch (err) {
+        const msg = errorText(err, 'Resume failed');
+        showToast(
+          msg === 'Archive paused' ? 'Archive paused — progress saved for resume' : msg,
+        );
+        void loadArchiveState();
+      } finally {
+        inFlightKeysRef.current.delete(key);
+        setActiveTransfers((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+        drainQueueRef.current();
+      }
+    },
+    [loadArchiveState, showToast],
+  );
+
+  const drainTransferQueue = useCallback(() => {
+    const started: QueuedTransfer[] = [];
+    let queue = queuedTransfersRef.current;
+    while (queue.length > 0 && inFlightKeysRef.current.size < maxConcurrentRef.current) {
+      const [head, ...rest] = queue;
+      queue = rest;
+      started.push(head);
+      if (head.kind === 'archive' && head.targetId) {
+        inFlightKeysRef.current.add(`archive:${head.itemPath}`);
+      } else if (head.kind === 'resume' && head.item) {
+        inFlightKeysRef.current.add(`resume:${head.item.id}`);
+      } else if (head.kind === 'restore' && head.item) {
+        inFlightKeysRef.current.add(`restore:${head.item.id}`);
+      }
+    }
+    if (started.length === 0) return;
+    queuedTransfersRef.current = queue;
+    setQueuedTransfers(queue);
+    for (const q of started) {
+      if (q.kind === 'archive' && q.targetId) {
+        void executeArchiveJob(q.itemPath, q.targetId, q.totalBytes, q.totalFiles, Boolean(q.isDir));
+      } else if (q.kind === 'resume' && q.item) {
+        void executeResumeJob(q.item);
+      } else if (q.kind === 'restore' && q.item) {
+        void executeRestoreJob(
+          q.item,
+          q.conflictMode ?? 'fail_if_exists',
+          q.customDestDir,
+          q.initialBytes ?? 0,
+        );
+      }
+    }
+  }, [executeArchiveJob, executeResumeJob, executeRestoreJob]);
+
+  useEffect(() => {
+    drainQueueRef.current = drainTransferQueue;
+  }, [drainTransferQueue]);
+
+  const handleMaxConcurrentChange = useCallback((next: number) => {
+    const clamped = Math.max(1, Math.min(20, Math.round(next)));
+    maxConcurrentRef.current = clamped;
+    setMaxConcurrentTransfers(clamped);
+    try {
+      localStorage.setItem('spacelens-max-concurrent', String(clamped));
+    } catch {
+      // ignore storage errors
+    }
+    // Never intercept ongoing transfers when lowering; start queued jobs immediately when raising.
+    drainQueueRef.current();
+  }, []);
+
+  const handleRemoveQueued = useCallback((queueId: string) => {
+    const next = queuedTransfersRef.current.filter((q) => q.id !== queueId);
+    queuedTransfersRef.current = next;
+    setQueuedTransfers(next);
+  }, []);
+
+  const handleArchiveNode = useCallback(
+    async (node: DiskNode, path: string, targetId: string) => {
+      if (disconnectedDrive) {
+        showToast('Drive is disconnected — archiving unavailable');
+        return;
+      }
+      if (scanResult && node.id === scanResult.root.id) {
+        showToast('Cannot archive a drive root directory');
+        return;
+      }
+      const key = `archive:${path}`;
+      if (inFlightKeysRef.current.has(key)) return;
+      if (inFlightKeysRef.current.size >= maxConcurrentRef.current) {
+        const tgt = archiveTargets.find((t) => t.id === targetId);
+        const qid = `q-arc:${path}`;
+        if (!queuedTransfersRef.current.some((q) => q.id === qid)) {
+          const entry: QueuedTransfer = {
+            id: qid,
+            kind: 'archive',
+            itemPath: path,
+            totalBytes: node.size,
+            totalFiles: node.files,
+            targetLabel: tgt?.label,
+            targetId,
+            isDir: node.isDir,
+            enqueuedAt: Date.now(),
+          };
+          const next = [...queuedTransfersRef.current, entry];
+          queuedTransfersRef.current = next;
+          setQueuedTransfers(next);
+        }
+        showToast(
+          `Queued transfer (${inFlightKeysRef.current.size}/${maxConcurrentRef.current} active) — view in Active Transfers`,
+        );
+        return;
+      }
+      await executeArchiveJob(path, targetId, node.size, node.files, node.isDir, node.id);
+    },
+    [archiveTargets, disconnectedDrive, executeArchiveJob, scanResult, showToast],
+  );
+
+  const runRestore = useCallback(
+    async (
+      item: ArchivedItem,
+      mode: RestoreConflictMode,
+      customDestDir?: string,
+      initialBytes = 0,
+    ) => {
+      const key = `restore:${item.id}`;
+      if (inFlightKeysRef.current.has(key)) return;
+      if (inFlightKeysRef.current.size >= maxConcurrentRef.current) {
+        const qid = `q-rst:${item.id}`;
+        if (!queuedTransfersRef.current.some((q) => q.id === qid)) {
+          const entry: QueuedTransfer = {
+            id: qid,
+            kind: 'restore',
+            itemPath: item.sourcePath,
+            totalBytes: item.sizeBytes,
+            totalFiles: item.fileCount,
+            targetLabel: item.targetLabel,
+            itemId: item.id,
+            item,
+            conflictMode: mode,
+            customDestDir,
+            initialBytes,
+            enqueuedAt: Date.now(),
+          };
+          const next = [...queuedTransfersRef.current, entry];
+          queuedTransfersRef.current = next;
+          setQueuedTransfers(next);
+        }
+        showToast(
+          `Queued restore (${inFlightKeysRef.current.size}/${maxConcurrentRef.current} active) — view in Active Transfers`,
+        );
+        return;
+      }
+      await executeRestoreJob(item, mode, customDestDir, initialBytes);
+    },
+    [executeRestoreJob, showToast],
   );
 
   const handleResumePausedRestore = useCallback(
@@ -1038,65 +1303,34 @@ export function App() {
   const handleResumeTransfer = useCallback(
     async (item: ArchivedItem) => {
       const key = `resume:${item.id}`;
-      setArchivedItems((prev) =>
-        prev.map((i) => (i.id === item.id ? { ...i, status: 'in_progress' } : i)),
-      );
-      const initialBytes = item.bytesCopied ?? 0;
-      setActiveTransfers((prev) => ({
-        ...prev,
-        [key]: {
-          itemId: item.id,
-          op: 'archive',
-          itemPath: item.sourcePath,
-          bytesCopied: initialBytes,
-          totalBytes: item.sizeBytes,
-          filesCopied: 0,
-          totalFiles: item.fileCount,
-          resumedFromBytes: initialBytes,
-          phase: initialBytes > 0 ? 'verifying' : undefined,
-        },
-      }));
-      try {
-        const completed = await resumeArchiveItem(item.id, (p) => {
-          setActiveTransfers((prev) => {
-            const cur = prev[key];
-            const keepBytes =
-              p.phase === 'verifying' && cur && cur.bytesCopied > p.bytesCopied
-                ? cur.bytesCopied
-                : p.bytesCopied;
-            return {
-              ...prev,
-              [key]: cur?.stopping
-                ? {
-                    ...p,
-                    bytesCopied: keepBytes,
-                    stopping: cur.stopping,
-                    stoppingAt: cur.stoppingAt,
-                    bytesPerSec: 0,
-                  }
-                : { ...p, bytesCopied: keepBytes },
-            };
-          });
-        });
-        setArchivedItems((prev) => [completed, ...prev.filter((i) => i.id !== completed.id)]);
+      if (inFlightKeysRef.current.has(key)) return;
+      if (inFlightKeysRef.current.size >= maxConcurrentRef.current) {
+        const qid = `q-res:${item.id}`;
+        if (!queuedTransfersRef.current.some((q) => q.id === qid)) {
+          const entry: QueuedTransfer = {
+            id: qid,
+            kind: 'resume',
+            itemPath: item.sourcePath,
+            totalBytes: item.sizeBytes,
+            totalFiles: item.fileCount,
+            targetLabel: item.targetLabel,
+            itemId: item.id,
+            item,
+            initialBytes: item.bytesCopied ?? 0,
+            enqueuedAt: Date.now(),
+          };
+          const next = [...queuedTransfersRef.current, entry];
+          queuedTransfersRef.current = next;
+          setQueuedTransfers(next);
+        }
         showToast(
-          `Resumed and archived to ${completed.targetLabel} · ${formatBytes(completed.sizeBytes)} freed locally`,
+          `Queued resume (${inFlightKeysRef.current.size}/${maxConcurrentRef.current} active) — view in Active Transfers`,
         );
-      } catch (err) {
-        const msg = errorText(err, 'Resume failed');
-        showToast(
-          msg === 'Archive paused' ? 'Archive paused — progress saved for resume' : msg,
-        );
-        void loadArchiveState();
-      } finally {
-        setActiveTransfers((prev) => {
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
+        return;
       }
+      await executeResumeJob(item);
     },
-    [loadArchiveState, showToast],
+    [executeResumeJob, showToast],
   );
 
   const handleDiscardInterrupted = useCallback(
@@ -1611,6 +1845,10 @@ export function App() {
         theme={theme}
         copy={copy}
         onViewChange={handleViewChange}
+        onOpenAllDisks={() => {
+          void refreshDrives();
+          setActiveView('disks');
+        }}
         onOpenSettings={() => setSettingsOpen(true)}
         onSelectDrive={(drive) => {
           setActiveView('explorer');
@@ -1688,11 +1926,25 @@ export function App() {
       )}
 
       <main className="workspace">
-        {activeView === 'archived' ? (
+        {activeView === 'disks' ? (
+          <DisksView
+            drives={drives}
+            activeDrive={scanResult?.drive ?? null}
+            isAdmin={isAdmin}
+            onRefresh={() => void refreshDrives()}
+            onSelectDrive={(drive) => {
+              setActiveView('explorer');
+              void executeScan(drive);
+            }}
+            onOpenPath={(p) => void handleReveal(p)}
+            onBack={() => setActiveView('explorer')}
+          />
+        ) : activeView === 'archived' ? (
           <ArchivedView
             items={archivedItems}
             targets={archiveTargets}
             activeTransfers={activeTransfers}
+            queuedTransfers={queuedTransfers}
             pausedRestores={pausedRestores}
             isRefreshing={isRefreshingArchive}
             copy={copy}
@@ -1706,6 +1958,7 @@ export function App() {
             onDiscardInterrupted={(item) => void handleDiscardInterrupted(item)}
             onResumePausedRestore={handleResumePausedRestore}
             onDiscardPausedRestore={(pr) => void handleDiscardPausedRestore(pr)}
+            onRemoveQueued={handleRemoveQueued}
             onCancelTransfer={(item) => void handleCancelTransfer(item)}
             onBreakAssociation={(item) => void handleBreakAssociation(item)}
             onCopyPath={(p) => void handleCopyPath(p)}
@@ -1959,10 +2212,14 @@ export function App() {
           layoutMode={layoutMode}
           uiScale={uiScale}
           osScale={osScale}
+          bandwidthLimitMb={bandwidthLimitMb}
+          maxConcurrentTransfers={maxConcurrentTransfers}
           copy={copy}
           onThemeChange={setTheme}
           onLayoutChange={setLayoutMode}
           onUiScaleChange={(pct) => applyUiScale(pct)}
+          onBandwidthLimitChange={setBandwidthLimitMb}
+          onMaxConcurrentChange={handleMaxConcurrentChange}
           onClose={() => setSettingsOpen(false)}
         />
       )}
@@ -2024,12 +2281,14 @@ export function App() {
       {transfersOpen && (
         <TransfersModal
           activeTransfers={activeTransfers}
+          queuedTransfers={queuedTransfers}
           archivedItems={archivedItems}
           pausedRestores={pausedRestores}
           copy={copy}
           onPauseOne={(p) => void handlePauseOneProgress(p)}
           onCancelOne={(p) => void handleCancelOneProgress(p)}
           onCancelAll={() => void handleCancelAllTransfers()}
+          onRemoveQueued={handleRemoveQueued}
           onResumeInterrupted={(item) => void handleResumeTransfer(item)}
           onDiscardInterrupted={(item) => void handleDiscardInterrupted(item)}
           onResumePausedRestore={handleResumePausedRestore}
