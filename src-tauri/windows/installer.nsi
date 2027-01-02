@@ -145,6 +145,7 @@ InstallDir "${PLACEHOLDER_INSTALL_DIR}"
 
 VIProductVersion "${VERSIONWITHBUILD}"
 VIAddVersionKey "ProductName" "${PRODUCTNAME}"
+VIAddVersionKey "CompanyName" "${MANUFACTURER}"
 VIAddVersionKey "FileDescription" "${PRODUCTNAME}"
 VIAddVersionKey "LegalCopyright" "${COPYRIGHT}"
 VIAddVersionKey "FileVersion" "${VERSION}"
@@ -214,6 +215,10 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !if "${UNINSTALLERICON}" != ""
   !ifndef MUI_UNICON
     !define MUI_UNICON "${UNINSTALLERICON}"
+  !endif
+!else if "${INSTALLERICON}" != ""
+  !ifndef MUI_UNICON
+    !define MUI_UNICON "${INSTALLERICON}"
   !endif
 !endif
 

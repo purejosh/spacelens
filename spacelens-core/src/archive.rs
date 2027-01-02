@@ -91,6 +91,8 @@ pub struct ArchiveProgress {
     pub total_files: u64,
     pub bytes_per_sec: u64,
     pub resumed_from_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1125,9 +1127,26 @@ impl<'a> CopyTracker<'a> {
                 total_files: self.total_files,
                 bytes_per_sec: self.speed_bps.max(0.0).round() as u64,
                 resumed_from_bytes: self.resumed_from_bytes,
+                phase: None,
             });
             self.last_emit = Instant::now();
         }
+    }
+
+    fn emit_verifying(&mut self, estimated_bytes: u64) {
+        (self.on_progress)(ArchiveProgress {
+            item_id: self.item_id.to_string(),
+            op: self.op.to_string(),
+            item_path: self.item_path.to_string(),
+            bytes_copied: estimated_bytes,
+            total_bytes: self.total_bytes,
+            files_copied: self.files_copied,
+            total_files: self.total_files,
+            bytes_per_sec: 0,
+            resumed_from_bytes: 0,
+            phase: Some("verifying".to_string()),
+        });
+        self.last_emit = Instant::now();
     }
 }
 
@@ -1201,6 +1220,7 @@ fn copy_file_resumable(
                         None
                     }
                 });
+                tracker.emit_verifying(tracker.bytes_copied.saturating_add(existing_len));
                 let verified = verify_partial_offset(
                     &mut reader,
                     src_len,
@@ -1781,7 +1801,11 @@ fn run_archive_transfer(
         pause,
         on_progress,
     };
-    tracker.emit(true);
+    if let Some(cp) = resume_ctx.checkpoint.as_ref().filter(|c| c.bytes_copied > 0) {
+        tracker.emit_verifying(cp.bytes_copied);
+    } else {
+        tracker.emit(true);
+    }
 
     if let Err(err) = copy_tree_resumable(src, &part_dest, &mut tracker, Some(&mut resume_ctx)) {
         if tracker.is_cancelled() {
@@ -2063,7 +2087,11 @@ where
         pause,
         on_progress: &mut on_progress,
     };
-    tracker.emit(true);
+    if let Some(cp) = checkpoint.as_ref().filter(|c| c.bytes_copied > 0) {
+        tracker.emit_verifying(cp.bytes_copied);
+    } else {
+        tracker.emit(true);
+    }
 
     if conflict_mode == RestoreConflictMode::Merge && dest_exists {
         merge_tree_verified(&archive_src, &dest, &mut tracker)?;

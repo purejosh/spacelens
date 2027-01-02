@@ -174,6 +174,7 @@ export interface ArchiveProgress {
   resumedFromBytes?: number;
   stopping?: 'pausing' | 'cancelling';
   stoppingAt?: number;
+  phase?: 'verifying' | 'copying';
 }
 
 export type RestoreConflictMode =

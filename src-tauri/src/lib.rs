@@ -420,28 +420,56 @@ async fn finalize_deleted_archive(
 
 #[tauri::command]
 fn reveal_in_explorer(path: String) -> Result<(), String> {
+    let p = std::path::Path::new(&path);
+    let fallback_dir = if p.exists() {
+        None
+    } else {
+        let mut cur = p.parent();
+        while let Some(dir) = cur {
+            if dir.exists() {
+                break;
+            }
+            cur = dir.parent();
+        }
+        cur.map(|d| d.to_string_lossy().into_owned())
+    };
     #[cfg(target_os = "windows")]
     {
-        Command::new("explorer.exe")
-            .args(["/select,", &path])
-            .spawn()
-            .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+        if let Some(dir) = fallback_dir {
+            Command::new("explorer.exe")
+                .arg(&dir)
+                .spawn()
+                .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+        } else {
+            Command::new("explorer.exe")
+                .args(["/select,", &path])
+                .spawn()
+                .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+        }
         return Ok(());
     }
     #[cfg(target_os = "macos")]
     {
-        Command::new("open")
-            .args(["-R", &path])
-            .spawn()
-            .map_err(|e| format!("Failed to open Finder: {e}"))?;
+        if let Some(dir) = fallback_dir {
+            Command::new("open")
+                .arg(&dir)
+                .spawn()
+                .map_err(|e| format!("Failed to open Finder: {e}"))?;
+        } else {
+            Command::new("open")
+                .args(["-R", &path])
+                .spawn()
+                .map_err(|e| format!("Failed to open Finder: {e}"))?;
+        }
         return Ok(());
     }
     #[cfg(target_os = "linux")]
     {
-        let target = std::path::Path::new(&path)
-            .parent()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or(path);
+        let target = fallback_dir.unwrap_or_else(|| {
+            p.parent()
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or(path)
+        });
         Command::new("xdg-open")
             .arg(target)
             .spawn()

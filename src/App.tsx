@@ -815,16 +815,23 @@ export function App() {
   );
 
   const runRestore = useCallback(
-    async (item: ArchivedItem, mode: RestoreConflictMode, customDestDir?: string) => {
+    async (
+      item: ArchivedItem,
+      mode: RestoreConflictMode,
+      customDestDir?: string,
+      initialBytes = 0,
+    ) => {
       const key = `restore:${item.id}`;
       let lastProgress: ArchiveProgress = {
         itemId: item.id,
         op: 'restore',
         itemPath: item.sourcePath,
-        bytesCopied: 0,
+        bytesCopied: initialBytes,
         totalBytes: item.sizeBytes,
         filesCopied: 0,
         totalFiles: item.fileCount,
+        resumedFromBytes: initialBytes > 0 ? initialBytes : undefined,
+        phase: initialBytes > 0 ? 'verifying' : undefined,
       };
       setPausedRestores((prev) => {
         if (!prev[item.id]) return prev;
@@ -838,13 +845,24 @@ export function App() {
       }));
       try {
         const resp = await restoreItem(item.id, mode, customDestDir, (p) => {
-          lastProgress = p;
-          setActiveTransfers((prev) => ({
-            ...prev,
-            [key]: prev[key]?.stopping
-              ? { ...p, stopping: prev[key].stopping, stoppingAt: prev[key].stoppingAt, bytesPerSec: 0 }
-              : p,
-          }));
+          setActiveTransfers((prev) => {
+            const cur = prev[key];
+            const keepBytes =
+              p.phase === 'verifying' && cur && cur.bytesCopied > p.bytesCopied
+                ? cur.bytesCopied
+                : p.bytesCopied;
+            const nextProg: ArchiveProgress = cur?.stopping
+              ? {
+                  ...p,
+                  bytesCopied: keepBytes,
+                  stopping: cur.stopping,
+                  stoppingAt: cur.stoppingAt,
+                  bytesPerSec: 0,
+                }
+              : { ...p, bytesCopied: keepBytes };
+            lastProgress = nextProg;
+            return { ...prev, [key]: nextProg };
+          });
         });
         if (resp.outcome === 'conflict') {
           setRestoreConflict({
@@ -889,7 +907,7 @@ export function App() {
 
   const handleResumePausedRestore = useCallback(
     (paused: PausedRestore) => {
-      void runRestore(paused.item, paused.conflictMode, paused.customDestDir);
+      void runRestore(paused.item, paused.conflictMode, paused.customDestDir, paused.bytesCopied);
     },
     [runRestore],
   );
@@ -1023,27 +1041,42 @@ export function App() {
       setArchivedItems((prev) =>
         prev.map((i) => (i.id === item.id ? { ...i, status: 'in_progress' } : i)),
       );
+      const initialBytes = item.bytesCopied ?? 0;
       setActiveTransfers((prev) => ({
         ...prev,
         [key]: {
           itemId: item.id,
           op: 'archive',
           itemPath: item.sourcePath,
-          bytesCopied: item.bytesCopied ?? 0,
+          bytesCopied: initialBytes,
           totalBytes: item.sizeBytes,
           filesCopied: 0,
           totalFiles: item.fileCount,
-          resumedFromBytes: item.bytesCopied ?? 0,
+          resumedFromBytes: initialBytes,
+          phase: initialBytes > 0 ? 'verifying' : undefined,
         },
       }));
       try {
         const completed = await resumeArchiveItem(item.id, (p) => {
-          setActiveTransfers((prev) => ({
-            ...prev,
-            [key]: prev[key]?.stopping
-              ? { ...p, stopping: prev[key].stopping, stoppingAt: prev[key].stoppingAt, bytesPerSec: 0 }
-              : p,
-          }));
+          setActiveTransfers((prev) => {
+            const cur = prev[key];
+            const keepBytes =
+              p.phase === 'verifying' && cur && cur.bytesCopied > p.bytesCopied
+                ? cur.bytesCopied
+                : p.bytesCopied;
+            return {
+              ...prev,
+              [key]: cur?.stopping
+                ? {
+                    ...p,
+                    bytesCopied: keepBytes,
+                    stopping: cur.stopping,
+                    stoppingAt: cur.stoppingAt,
+                    bytesPerSec: 0,
+                  }
+                : { ...p, bytesCopied: keepBytes },
+            };
+          });
         });
         setArchivedItems((prev) => [completed, ...prev.filter((i) => i.id !== completed.id)]);
         showToast(
@@ -1676,6 +1709,7 @@ export function App() {
             onCancelTransfer={(item) => void handleCancelTransfer(item)}
             onBreakAssociation={(item) => void handleBreakAssociation(item)}
             onCopyPath={(p) => void handleCopyPath(p)}
+            onOpenPath={(p) => void handleReveal(p)}
           />
         ) : (
           <>

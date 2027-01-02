@@ -120,7 +120,7 @@ export function ContextMenu({
         }}
       >
         <ExternalLink size={14} />
-        Reveal in Explorer
+        Open in Explorer
       </button>
 
       <div className="menu-sep" />

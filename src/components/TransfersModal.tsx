@@ -190,10 +190,12 @@ export function TransfersModal({
                               ? 'Waiting for target cleanup…'
                               : copy.cancelling}
                         </span>
+                      ) : p.phase === 'verifying' ? (
+                        <span className="transfer-resumed">· Verifying resume checkpoint…</span>
                       ) : p.bytesPerSec && p.bytesPerSec > 0 ? (
                         <span className="transfer-speed">· {formatSpeed(p.bytesPerSec)}</span>
                       ) : null}
-                      {!p.stopping && p.resumedFromBytes && p.resumedFromBytes > 0 ? (
+                      {!p.stopping && p.phase !== 'verifying' && p.resumedFromBytes && p.resumedFromBytes > 0 ? (
                         <span className="transfer-resumed">
                           · resumed at {formatBytes(p.resumedFromBytes)}
                         </span>
