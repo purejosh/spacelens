@@ -149,9 +149,9 @@
 }
 
 /* ===========================
-   CYBERPUNK — Night City HUD
+   EDGERUNNER — Night City HUD
    =========================== */
-[data-theme='cyberpunk'] {
+[data-theme='edgerunner'] {
   --bg-canvas: #070b11;
   --bg-mesh:
     radial-gradient(ellipse 68% 54% at 12% 6%, rgba(32, 224, 239, 0.085), transparent 60%),
@@ -610,3 +610,332 @@
   --free-space: rgba(215, 218, 224, 0.08);
 }
 
+/* ===========================
+   MATERIAL LIGHT — M3 Tonal
+   =========================== */
+[data-theme='material-light'] {
+  --bg-canvas: #f2f5fb;
+  --bg-mesh:
+    radial-gradient(ellipse 68% 58% at 12% 8%, rgba(26, 115, 232, 0.14), transparent 62%),
+    radial-gradient(ellipse 56% 52% at 88% 12%, rgba(24, 128, 56, 0.1), transparent 60%),
+    radial-gradient(ellipse 64% 58% at 72% 92%, rgba(227, 116, 0, 0.09), transparent 64%),
+    radial-gradient(ellipse 52% 48% at 18% 88%, rgba(161, 66, 244, 0.08), transparent 62%);
+
+  --glass-bg: rgba(255, 255, 255, 0.8);
+  --glass-bg-strong: rgba(255, 255, 255, 0.94);
+  --glass-bg-subtle: rgba(232, 240, 254, 0.56);
+  --glass-bg-hover: rgba(26, 115, 232, 0.06);
+  --glass-bg-active: rgba(26, 115, 232, 0.12);
+  --glass-border: rgba(60, 64, 67, 0.12);
+  --glass-border-strong: rgba(26, 115, 232, 0.28);
+  --glass-specular: rgba(255, 255, 255, 0.9);
+
+  --treemap-well: rgba(227, 234, 246, 0.62);
+  --treemap-group-bg: rgba(255, 255, 255, 0.68);
+  --treemap-group-border: rgba(60, 64, 67, 0.11);
+  --treemap-group-header: rgba(32, 33, 36, 0.78);
+
+  --text-primary: #202124;
+  --text-secondary: #5f6368;
+  --text-tertiary: #80868b;
+  --text-inverse: #ffffff;
+
+  --accent: #1a73e8;
+  --accent-soft: rgba(26, 115, 232, 0.12);
+  --accent-border: rgba(26, 115, 232, 0.34);
+  --accent-text: #1967d2;
+
+  --badge-mft-bg: rgba(24, 128, 56, 0.12);
+  --badge-mft-text: #137333;
+  --badge-mft-border: rgba(24, 128, 56, 0.3);
+
+  --danger: #d93025;
+  --danger-soft: rgba(217, 48, 37, 0.1);
+
+  --shadow-sm: 0 1px 2px rgba(60, 64, 67, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --shadow-md:
+    0 6px 20px -6px rgba(60, 64, 67, 0.16),
+    0 2px 6px -2px rgba(60, 64, 67, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --shadow-lg:
+    0 16px 40px -12px rgba(60, 64, 67, 0.24),
+    0 4px 12px -4px rgba(60, 64, 67, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+
+  --cat-video: #d93025;
+  --cat-image: #e37400;
+  --cat-code: #1a73e8;
+  --cat-app: #5e35b1;
+  --cat-audio: #00897b;
+  --cat-archive: #c2185b;
+  --cat-model: #9334e6;
+  --cat-document: #188038;
+  --cat-system: #5f6368;
+  --cat-other: #80868b;
+
+  --free-space: rgba(60, 64, 67, 0.09);
+}
+
+/* ===========================
+   MATERIAL DARKER
+   =========================== */
+[data-theme='material-darker'] {
+  --bg-canvas: #1a1a1a;
+  --bg-mesh:
+    radial-gradient(ellipse 68% 58% at 10% 8%, rgba(130, 170, 255, 0.12), transparent 62%),
+    radial-gradient(ellipse 56% 50% at 90% 10%, rgba(240, 113, 120, 0.08), transparent 60%),
+    radial-gradient(ellipse 64% 58% at 76% 92%, rgba(195, 232, 141, 0.07), transparent 64%),
+    radial-gradient(ellipse 52% 48% at 16% 88%, rgba(199, 146, 234, 0.08), transparent 62%);
+
+  --glass-bg: rgba(33, 33, 33, 0.82);
+  --glass-bg-strong: rgba(38, 38, 38, 0.95);
+  --glass-bg-subtle: rgba(255, 255, 255, 0.04);
+  --glass-bg-hover: rgba(130, 170, 255, 0.1);
+  --glass-bg-active: rgba(130, 170, 255, 0.18);
+  --glass-border: rgba(255, 255, 255, 0.09);
+  --glass-border-strong: rgba(130, 170, 255, 0.34);
+  --glass-specular: rgba(255, 255, 255, 0.07);
+
+  --treemap-well: rgba(18, 18, 18, 0.72);
+  --treemap-group-bg: rgba(255, 255, 255, 0.035);
+  --treemap-group-border: rgba(255, 255, 255, 0.08);
+  --treemap-group-header: rgba(238, 255, 255, 0.82);
+
+  --text-primary: #eeffff;
+  --text-secondary: #b0bec5;
+  --text-tertiary: #78909c;
+  --text-inverse: #212121;
+
+  --accent: #82aaff;
+  --accent-soft: rgba(130, 170, 255, 0.16);
+  --accent-border: rgba(130, 170, 255, 0.42);
+  --accent-text: #a3c2ff;
+
+  --badge-mft-bg: rgba(195, 232, 141, 0.14);
+  --badge-mft-text: #c3e88d;
+  --badge-mft-border: rgba(195, 232, 141, 0.34);
+
+  --danger: #f07178;
+  --danger-soft: rgba(240, 113, 120, 0.16);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --shadow-md:
+    0 10px 28px -8px rgba(0, 0, 0, 0.6),
+    0 2px 6px -2px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --shadow-lg:
+    0 22px 50px -14px rgba(0, 0, 0, 0.76),
+    0 6px 16px -4px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+
+  --cat-video: #f07178;
+  --cat-image: #ffcb6b;
+  --cat-code: #82aaff;
+  --cat-app: #89ddff;
+  --cat-audio: #c3e88d;
+  --cat-archive: #f78c6c;
+  --cat-model: #c792ea;
+  --cat-document: #9ccc65;
+  --cat-system: #78909c;
+  --cat-other: #90a4ae;
+
+  --free-space: rgba(255, 255, 255, 0.08);
+}
+
+/* ===========================
+   MATERIAL OCEAN
+   =========================== */
+[data-theme='material-ocean'] {
+  --bg-canvas: #0a0c14;
+  --bg-mesh:
+    radial-gradient(ellipse 68% 58% at 10% 8%, rgba(132, 255, 255, 0.13), transparent 62%),
+    radial-gradient(ellipse 56% 50% at 90% 10%, rgba(199, 146, 234, 0.11), transparent 60%),
+    radial-gradient(ellipse 64% 58% at 76% 92%, rgba(130, 170, 255, 0.12), transparent 64%),
+    radial-gradient(ellipse 52% 48% at 16% 88%, rgba(240, 113, 120, 0.07), transparent 62%);
+
+  --glass-bg: rgba(15, 17, 26, 0.8);
+  --glass-bg-strong: rgba(18, 21, 33, 0.94);
+  --glass-bg-subtle: rgba(130, 170, 255, 0.045);
+  --glass-bg-hover: rgba(132, 255, 255, 0.08);
+  --glass-bg-active: rgba(132, 255, 255, 0.15);
+  --glass-border: rgba(143, 147, 162, 0.18);
+  --glass-border-strong: rgba(132, 255, 255, 0.36);
+  --glass-specular: rgba(137, 221, 255, 0.1);
+
+  --treemap-well: rgba(8, 10, 16, 0.78);
+  --treemap-group-bg: rgba(25, 28, 42, 0.56);
+  --treemap-group-border: rgba(143, 147, 162, 0.22);
+  --treemap-group-header: rgba(208, 218, 240, 0.86);
+
+  --text-primary: #eceff4;
+  --text-secondary: #a6accd;
+  --text-tertiary: #676e95;
+  --text-inverse: #0f111a;
+
+  --accent: #84ffff;
+  --accent-soft: rgba(132, 255, 255, 0.14);
+  --accent-border: rgba(132, 255, 255, 0.38);
+  --accent-text: #89ddff;
+
+  --badge-mft-bg: rgba(195, 232, 141, 0.14);
+  --badge-mft-text: #c3e88d;
+  --badge-mft-border: rgba(195, 232, 141, 0.34);
+
+  --danger: #ff5370;
+  --danger-soft: rgba(255, 83, 112, 0.16);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(137, 221, 255, 0.06);
+  --shadow-md:
+    0 10px 28px -8px rgba(0, 0, 0, 0.65),
+    0 2px 6px -2px rgba(0, 0, 0, 0.44),
+    inset 0 1px 0 rgba(137, 221, 255, 0.08);
+  --shadow-lg:
+    0 22px 50px -14px rgba(0, 0, 0, 0.8),
+    0 6px 16px -4px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(137, 221, 255, 0.12);
+
+  --cat-video: #ff5370;
+  --cat-image: #ffcb6b;
+  --cat-code: #82aaff;
+  --cat-app: #89ddff;
+  --cat-audio: #c3e88d;
+  --cat-archive: #f78c6c;
+  --cat-model: #c792ea;
+  --cat-document: #73daca;
+  --cat-system: #717cb4;
+  --cat-other: #8f93a2;
+
+  --free-space: rgba(143, 147, 162, 0.1);
+}
+
+/* ===========================
+   MATERIAL PALENIGHT
+   =========================== */
+[data-theme='material-palenight'] {
+  --bg-canvas: #232635;
+  --bg-mesh:
+    radial-gradient(ellipse 68% 58% at 10% 8%, rgba(199, 146, 234, 0.16), transparent 62%),
+    radial-gradient(ellipse 56% 50% at 90% 10%, rgba(130, 170, 255, 0.14), transparent 60%),
+    radial-gradient(ellipse 64% 58% at 76% 92%, rgba(137, 221, 255, 0.1), transparent 64%),
+    radial-gradient(ellipse 52% 48% at 16% 88%, rgba(255, 203, 107, 0.08), transparent 62%);
+
+  --glass-bg: rgba(41, 45, 62, 0.78);
+  --glass-bg-strong: rgba(46, 51, 70, 0.94);
+  --glass-bg-subtle: rgba(166, 172, 205, 0.055);
+  --glass-bg-hover: rgba(199, 146, 234, 0.1);
+  --glass-bg-active: rgba(199, 146, 234, 0.18);
+  --glass-border: rgba(166, 172, 205, 0.16);
+  --glass-border-strong: rgba(199, 146, 234, 0.4);
+  --glass-specular: rgba(238, 255, 255, 0.08);
+
+  --treemap-well: rgba(27, 30, 43, 0.7);
+  --treemap-group-bg: rgba(54, 59, 82, 0.45);
+  --treemap-group-border: rgba(166, 172, 205, 0.22);
+  --treemap-group-header: rgba(226, 231, 250, 0.85);
+
+  --text-primary: #eeffff;
+  --text-secondary: #bfc7d5;
+  --text-tertiary: #7982a9;
+  --text-inverse: #292d3e;
+
+  --accent: #c792ea;
+  --accent-soft: rgba(199, 146, 234, 0.17);
+  --accent-border: rgba(199, 146, 234, 0.42);
+  --accent-text: #d7aff2;
+
+  --badge-mft-bg: rgba(195, 232, 141, 0.15);
+  --badge-mft-text: #c3e88d;
+  --badge-mft-border: rgba(195, 232, 141, 0.36);
+
+  --danger: #f07178;
+  --danger-soft: rgba(240, 113, 120, 0.16);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-md:
+    0 10px 28px -8px rgba(0, 0, 0, 0.56),
+    0 2px 6px -2px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --shadow-lg:
+    0 22px 50px -14px rgba(0, 0, 0, 0.72),
+    0 6px 16px -4px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+
+  --cat-video: #f07178;
+  --cat-image: #ffcb6b;
+  --cat-code: #82aaff;
+  --cat-app: #89ddff;
+  --cat-audio: #c3e88d;
+  --cat-archive: #f78c6c;
+  --cat-model: #c792ea;
+  --cat-document: #73daca;
+  --cat-system: #7982a9;
+  --cat-other: #9aa3c4;
+
+  --free-space: rgba(166, 172, 205, 0.1);
+}
+
+/* ===========================
+   MATERIAL FOREST — M3 Sage Dark
+   =========================== */
+[data-theme='material-forest'] {
+  --bg-canvas: #0d1411;
+  --bg-mesh:
+    radial-gradient(ellipse 68% 58% at 10% 8%, rgba(127, 216, 166, 0.14), transparent 62%),
+    radial-gradient(ellipse 56% 50% at 90% 10%, rgba(79, 209, 197, 0.11), transparent 60%),
+    radial-gradient(ellipse 64% 58% at 76% 92%, rgba(242, 204, 96, 0.07), transparent 64%),
+    radial-gradient(ellipse 52% 48% at 16% 88%, rgba(92, 162, 130, 0.12), transparent 62%);
+
+  --glass-bg: rgba(16, 24, 21, 0.8);
+  --glass-bg-strong: rgba(20, 31, 27, 0.94);
+  --glass-bg-subtle: rgba(127, 216, 166, 0.045);
+  --glass-bg-hover: rgba(127, 216, 166, 0.09);
+  --glass-bg-active: rgba(127, 216, 166, 0.16);
+  --glass-border: rgba(127, 216, 166, 0.14);
+  --glass-border-strong: rgba(127, 216, 166, 0.36);
+  --glass-specular: rgba(168, 230, 196, 0.09);
+
+  --treemap-well: rgba(9, 14, 12, 0.76);
+  --treemap-group-bg: rgba(26, 40, 34, 0.5);
+  --treemap-group-border: rgba(127, 216, 166, 0.18);
+  --treemap-group-header: rgba(220, 240, 229, 0.84);
+
+  --text-primary: #e8f5ee;
+  --text-secondary: #a4c2b2;
+  --text-tertiary: #6d8f7e;
+  --text-inverse: #0f1714;
+
+  --accent: #7fd8a6;
+  --accent-soft: rgba(127, 216, 166, 0.15);
+  --accent-border: rgba(127, 216, 166, 0.38);
+  --accent-text: #9be4bb;
+
+  --badge-mft-bg: rgba(127, 216, 166, 0.15);
+  --badge-mft-text: #9be4bb;
+  --badge-mft-border: rgba(127, 216, 166, 0.36);
+
+  --danger: #f28b82;
+  --danger-soft: rgba(242, 139, 130, 0.16);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(168, 230, 196, 0.06);
+  --shadow-md:
+    0 10px 28px -8px rgba(0, 0, 0, 0.6),
+    0 2px 6px -2px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(168, 230, 196, 0.08);
+  --shadow-lg:
+    0 22px 50px -14px rgba(0, 0, 0, 0.76),
+    0 6px 16px -4px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(168, 230, 196, 0.11);
+
+  --cat-video: #f28b82;
+  --cat-image: #f2cc60;
+  --cat-code: #7ab7ff;
+  --cat-app: #4fd1c5;
+  --cat-audio: #7fd8a6;
+  --cat-archive: #e5a97c;
+  --cat-model: #c4a7f5;
+  --cat-document: #a8e6a3;
+  --cat-system: #7c9689;
+  --cat-other: #8ea699;
+
+  --free-space: rgba(164, 194, 178, 0.1);
+}

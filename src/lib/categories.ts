@@ -9,7 +9,7 @@ export interface CategoryMeta {
   /** Harmonious HSL palette for soft frosted cushion treemap tiles */
   light: { h: number; s: number; l: number };
   dark: { h: number; s: number; l: number };
-  cyberpunk: { h: number; s: number; l: number };
+  edgerunner: { h: number; s: number; l: number };
 }
 
 export const CATEGORY_ORDER: FileCategory[] = [
@@ -32,7 +32,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-video)',
     light: { h: 12, s: 68, l: 64 },
     dark: { h: 12, s: 58, l: 51 },
-    cyberpunk: { h: 346, s: 68, l: 44 },
+    edgerunner: { h: 346, s: 68, l: 44 },
   },
   image: {
     id: 'image',
@@ -40,7 +40,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-image)',
     light: { h: 36, s: 70, l: 61 },
     dark: { h: 36, s: 58, l: 50 },
-    cyberpunk: { h: 52, s: 82, l: 46 },
+    edgerunner: { h: 52, s: 82, l: 46 },
   },
   code: {
     id: 'code',
@@ -48,7 +48,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-code)',
     light: { h: 211, s: 66, l: 61 },
     dark: { h: 211, s: 58, l: 50 },
-    cyberpunk: { h: 212, s: 68, l: 46 },
+    edgerunner: { h: 212, s: 68, l: 46 },
   },
   app: {
     id: 'app',
@@ -56,7 +56,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-app)',
     light: { h: 226, s: 44, l: 60 },
     dark: { h: 226, s: 40, l: 49 },
-    cyberpunk: { h: 248, s: 56, l: 46 },
+    edgerunner: { h: 248, s: 56, l: 46 },
   },
   model: {
     id: 'model',
@@ -64,7 +64,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-model)',
     light: { h: 262, s: 48, l: 60 },
     dark: { h: 262, s: 52, l: 54 },
-    cyberpunk: { h: 292, s: 68, l: 52 },
+    edgerunner: { h: 292, s: 68, l: 52 },
   },
   audio: {
     id: 'audio',
@@ -72,7 +72,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-audio)',
     light: { h: 171, s: 50, l: 51 },
     dark: { h: 171, s: 46, l: 42 },
-    cyberpunk: { h: 172, s: 64, l: 40 },
+    edgerunner: { h: 172, s: 64, l: 40 },
   },
   archive: {
     id: 'archive',
@@ -80,7 +80,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-archive)',
     light: { h: 332, s: 32, l: 59 },
     dark: { h: 332, s: 28, l: 47 },
-    cyberpunk: { h: 344, s: 62, l: 40 },
+    edgerunner: { h: 344, s: 62, l: 40 },
   },
   document: {
     id: 'document',
@@ -88,7 +88,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-document)',
     light: { h: 145, s: 36, l: 54 },
     dark: { h: 145, s: 34, l: 44 },
-    cyberpunk: { h: 154, s: 60, l: 38 },
+    edgerunner: { h: 154, s: 60, l: 38 },
   },
   system: {
     id: 'system',
@@ -96,7 +96,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-system)',
     light: { h: 216, s: 18, l: 60 },
     dark: { h: 216, s: 16, l: 43 },
-    cyberpunk: { h: 188, s: 72, l: 38 },
+    edgerunner: { h: 188, s: 72, l: 38 },
   },
   other: {
     id: 'other',
@@ -104,7 +104,7 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     cssVar: 'var(--cat-other)',
     light: { h: 215, s: 13, l: 66 },
     dark: { h: 215, s: 12, l: 46 },
-    cyberpunk: { h: 38, s: 46, l: 42 },
+    edgerunner: { h: 38, s: 46, l: 42 },
   },
 };
 
@@ -206,7 +206,7 @@ export function getTilePalette(
 ): { top: string; bottom: string; border: string; text: string; subtext: string } {
   const meta = CATEGORY_META[category];
   const isLight = isLightTheme(theme);
-  const base = isLight ? meta.light : theme === 'cyberpunk' ? meta.cyberpunk : meta.dark;
+  const base = isLight ? meta.light : theme === 'edgerunner' ? meta.edgerunner : meta.dark;
 
   // Gentle deterministic variation so sibling tiles feel organic rather than flat blocks
   const jitter = ((seed * 2654435761) >>> 0) % 100;
@@ -227,7 +227,7 @@ export function getTilePalette(
     };
   }
 
-  if (theme === 'cyberpunk') {
+  if (theme === 'edgerunner') {
     // Matte translucent tactical glass interior with crisp luminous cyan/crimson/gold rim
     return {
       top: `hsla(${h.toFixed(1)}, ${Math.min(76, s)}%, ${Math.min(44, l * 0.88)}%, 0.88)`,
@@ -268,35 +268,35 @@ export function getAgeTilePalette(
     // Very recent (< 1 mo): cool blue/cyan
     base = isLight
       ? { h: 205, s: 56, l: 62 }
-      : theme === 'cyberpunk'
+      : theme === 'edgerunner'
         ? { h: 196, s: 66, l: 42 }
         : { h: 206, s: 52, l: 46 };
   } else if (ageDays < 180) {
     // Recent (1–6 mo): calm teal/slate
     base = isLight
       ? { h: 184, s: 36, l: 60 }
-      : theme === 'cyberpunk'
+      : theme === 'edgerunner'
         ? { h: 180, s: 52, l: 38 }
         : { h: 184, s: 34, l: 42 };
   } else if (ageDays < 365) {
     // Aging (6–12 mo): warm amber/gold
     base = isLight
       ? { h: 42, s: 76, l: 58 }
-      : theme === 'cyberpunk'
+      : theme === 'edgerunner'
         ? { h: 48, s: 86, l: 48 }
         : { h: 40, s: 68, l: 49 };
   } else if (ageDays < 730) {
     // Stale (1–2 yr): vivid orange/coral
     base = isLight
       ? { h: 20, s: 78, l: 56 }
-      : theme === 'cyberpunk'
+      : theme === 'edgerunner'
         ? { h: 22, s: 88, l: 48 }
         : { h: 19, s: 70, l: 48 };
   } else {
     // Very stale (> 2 yr): deep crimson/rose
     base = isLight
       ? { h: 354, s: 68, l: 56 }
-      : theme === 'cyberpunk'
+      : theme === 'edgerunner'
         ? { h: 346, s: 86, l: 48 }
         : { h: 354, s: 64, l: 46 };
   }
@@ -316,7 +316,7 @@ export function getAgeTilePalette(
     };
   }
 
-  if (theme === 'cyberpunk') {
+  if (theme === 'edgerunner') {
     return {
       top: `hsla(${h.toFixed(1)}, ${Math.min(84, s)}%, ${Math.min(46, l * 0.92)}%, 0.88)`,
       bottom: `hsla(${h.toFixed(1)}, ${Math.min(86, s + 4)}%, ${Math.max(16, l * 0.45)}%, 0.94)`,

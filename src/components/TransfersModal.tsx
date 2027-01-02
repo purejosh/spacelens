@@ -2,14 +2,12 @@ import { useEffect, useState } from 'react';
 import { Archive, ArrowLeftRight, Clock, Pause, Play, RotateCcw, Trash2, X } from 'lucide-react';
 import type { ArchiveProgress, ArchivedItem, PausedRestore, QueuedTransfer } from '../types/disk';
 import { formatBytes, formatCount, formatSpeed } from '../lib/categories';
-import type { ThemeCopy } from '../lib/themeCopy';
 
 interface TransfersModalProps {
   activeTransfers: Record<string, ArchiveProgress>;
   queuedTransfers?: QueuedTransfer[];
   archivedItems: ArchivedItem[];
   pausedRestores: Record<string, PausedRestore>;
-  copy: ThemeCopy;
   onPauseOne: (progress: ArchiveProgress) => void;
   onCancelOne: (progress: ArchiveProgress) => void;
   onCancelAll: () => void;
@@ -35,7 +33,6 @@ export function TransfersModal({
   queuedTransfers = [],
   archivedItems,
   pausedRestores,
-  copy,
   onPauseOne,
   onCancelOne,
   onCancelAll,
@@ -97,7 +94,7 @@ export function TransfersModal({
           </div>
           <div className="modal-title-group" style={{ flex: 1 }}>
             <h2 id="transfers-modal-title" className="modal-title">
-              {copy.activeTransfers}
+              Active Transfers
             </h2>
             <p className="modal-desc">
               {totalCount === 0
@@ -138,8 +135,8 @@ export function TransfersModal({
                               ? `Restoring from ${targetLabel}`
                               : 'Restoring'
                             : targetLabel
-                              ? `${copy.archiveTo} ${targetLabel}`
-                              : copy.archiveTo}
+                              ? `$Archive to ${targetLabel}`
+                              : 'Archive to'}
                         </span>
                       </div>
                       <div className="transfer-card-actions">
@@ -151,7 +148,7 @@ export function TransfersModal({
                           title="Pause transfer and keep partial file for later resume"
                         >
                           <Pause size={10} style={{ marginRight: 3, verticalAlign: '-1px' }} />
-                          {p.stopping === 'pausing' ? copy.pausing : copy.pause}
+                          {p.stopping === 'pausing' ? 'Pausing…' : 'Pause'}
                         </button>
                         <button
                           type="button"
@@ -160,7 +157,7 @@ export function TransfersModal({
                           onClick={() => onCancelOne(p)}
                           title="Cancel transfer and clean up partial files"
                         >
-                          {p.stopping === 'cancelling' ? copy.cancelling : copy.cancel}
+                          {p.stopping === 'cancelling' ? 'Cancelling…' : 'Cancel'}
                         </button>
                       </div>
                     </div>
@@ -190,10 +187,10 @@ export function TransfersModal({
                           {p.stopping === 'pausing'
                             ? p.stoppingAt && now - p.stoppingAt >= 3000
                               ? 'Waiting for target cache to flush…'
-                              : copy.pausing
+                              : 'Pausing…'
                             : p.stoppingAt && now - p.stoppingAt >= 3000
                               ? 'Waiting for target cleanup…'
-                              : copy.cancelling}
+                              : 'Cancelling…'}
                         </span>
                       ) : p.phase === 'verifying' ? (
                         <span className="transfer-resumed">· Verifying resume checkpoint…</span>
@@ -233,8 +230,8 @@ export function TransfersModal({
                                   ? `Restore from ${q.targetLabel}`
                                   : 'Restore'
                                 : q.targetLabel
-                                  ? `${q.kind === 'resume' ? copy.resume : copy.archiveTo} ${q.targetLabel}`
-                                  : copy.archiveTo}
+                                  ? `${q.kind === 'resume' ? 'Resume' : 'Archive to'} ${q.targetLabel}`
+                                  : 'Archive to'}
                             </span>
                           </div>
                           {onRemoveQueued && (
@@ -263,7 +260,7 @@ export function TransfersModal({
               {pausedCount > 0 && (
                 <>
                   {entries.length > 0 && (
-                    <div className="transfer-section-label">{copy.statusInterrupted}</div>
+                    <div className="transfer-section-label">{'Interrupted'}</div>
                   )}
                   {pausedRestoreList.map((pr) => {
                     const rawPct = smoothPct(pr.bytesCopied, pr.totalBytes, 99.9);
@@ -287,7 +284,7 @@ export function TransfersModal({
                               title="Resume restore from verified offset"
                             >
                               <Play size={9.5} style={{ marginRight: 3, verticalAlign: '-0.5px' }} />
-                              {copy.resume}
+                              Resume
                             </button>
                             <button
                               type="button"
@@ -338,7 +335,7 @@ export function TransfersModal({
                             <Archive size={13.5} style={{ color: '#d99b26', flexShrink: 0 }} />
                             <span className="transfer-item-name">{name}</span>
                             <span className="transfer-op-tag">
-                              {copy.statusInterrupted} → {item.targetLabel}
+                              {'Interrupted'} → {item.targetLabel}
                             </span>
                           </div>
                           <div className="transfer-card-actions">
@@ -349,7 +346,7 @@ export function TransfersModal({
                               title="Resume transfer from verified offset"
                             >
                               <Play size={9.5} style={{ marginRight: 3, verticalAlign: '-0.5px' }} />
-                              {copy.resume}
+                              Resume
                             </button>
                             <button
                               type="button"
@@ -382,7 +379,7 @@ export function TransfersModal({
                           <span>
                             {formatBytes(copied)} / {formatBytes(item.sizeBytes)}
                           </span>
-                          <span className="transfer-files">{copy.statusInterrupted}</span>
+                          <span className="transfer-files">{'Interrupted'}</span>
                         </div>
                       </div>
                     );

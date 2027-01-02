@@ -14,14 +14,19 @@ export type ScanMode = 'mft' | 'fallback' | 'demo';
 
 export type ThemeMode =
   | 'light'
-  | 'dark'
+  | 'material-light'
   | 'solarized-light'
+  | 'dark'
+  | 'material-darker'
+  | 'material-ocean'
+  | 'material-palenight'
+  | 'material-forest'
   | 'darcula'
   | 'dracula'
   | 'nord'
   | 'catppuccin'
   | 'onedark'
-  | 'cyberpunk';
+  | 'edgerunner';
 
 export type LayoutMode = 'split' | 'map' | 'tree';
 

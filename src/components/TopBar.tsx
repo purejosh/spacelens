@@ -18,7 +18,6 @@ import {
 import type { DiskNode, DriveInfo, ScanMode, ThemeMode } from '../types/disk';
 import { formatBytes } from '../lib/categories';
 import { isTauriRuntime } from '../lib/backend';
-import type { ThemeCopy } from '../lib/themeCopy';
 import { formatNodeDisplayName } from '../lib/protectedPaths';
 
 export type AppView = 'explorer' | 'archived' | 'disks';
@@ -44,7 +43,7 @@ interface TopBarProps {
   searchText: string;
   hasActiveFilter?: boolean;
   theme: ThemeMode;
-  copy?: ThemeCopy;
+  updateAvailable?: string | null;
   onViewChange: (view: AppView) => void;
   onOpenAllDisks: () => void;
   onOpenSettings: () => void;
@@ -75,7 +74,7 @@ export function TopBar({
   searchText,
   hasActiveFilter = false,
   theme,
-  copy,
+  updateAvailable = null,
   onViewChange,
   onOpenAllDisks,
   onOpenSettings,
@@ -161,6 +160,8 @@ export function TopBar({
     await getCurrentWindow().close();
   }
 
+  const isEdge = theme === 'edgerunner';
+
   return (
     <header className="topbar frameless-topbar" role="banner" data-tauri-drag-region>
       <div className="topbar-main" data-tauri-drag-region>
@@ -169,26 +170,43 @@ export function TopBar({
           id="about-brand-btn"
           className="brand-btn"
           onClick={onOpenAbout}
-          title="About SpaceLens"
-          aria-label="About SpaceLens"
+          title={
+            updateAvailable
+              ? `About SpaceLens — Update available (v${updateAvailable})`
+              : 'About SpaceLens'
+          }
+          aria-label={
+            updateAvailable
+              ? `About SpaceLens, update available version ${updateAvailable}`
+              : 'About SpaceLens'
+          }
         >
           <div className="brand-mark" aria-hidden="true">
             <svg width="24" height="24" viewBox="0 0 26 26" fill="none">
               <rect
                 width="26"
                 height="26"
-                rx={theme === 'cyberpunk' ? 5 : 8}
-                fill={theme === 'cyberpunk' ? '#090e16' : theme === 'dark' ? '#1c2432' : '#161b26'}
-                stroke={theme === 'cyberpunk' ? '#2ce0f0' : undefined}
-                strokeWidth={theme === 'cyberpunk' ? 1.15 : undefined}
+                rx={isEdge ? 5 : 8}
+                fill={isEdge ? '#090e16' : theme === 'dark' ? '#1c2432' : '#161b26'}
+                stroke={isEdge ? '#2ce0f0' : undefined}
+                strokeWidth={isEdge ? 1.15 : undefined}
               />
-              <rect x="4" y="4" width="10.5" height="10.5" rx="3" fill={theme === 'cyberpunk' ? '#2ce0f0' : '#5ca2ef'} />
-              <rect x="16" y="4" width="6" height="6.5" rx="2.2" fill={theme === 'cyberpunk' ? '#ff456e' : '#e5836b'} />
-              <rect x="16" y="12" width="6" height="10" rx="2.2" fill={theme === 'cyberpunk' ? '#42e698' : '#48b8aa'} />
-              <rect x="4" y="16" width="10.5" height="6" rx="2.2" fill={theme === 'cyberpunk' ? '#ffe600' : '#e2a74c'} />
+              <rect x="4" y="4" width="10.5" height="10.5" rx="3" fill={isEdge ? '#2ce0f0' : '#5ca2ef'} />
+              <rect x="16" y="4" width="6" height="6.5" rx="2.2" fill={isEdge ? '#ff456e' : '#e5836b'} />
+              <rect x="16" y="12" width="6" height="10" rx="2.2" fill={isEdge ? '#42e698' : '#48b8aa'} />
+              <rect x="4" y="16" width="10.5" height="6" rx="2.2" fill={isEdge ? '#ffe600' : '#e2a74c'} />
             </svg>
           </div>
-          <h1 className="brand-name">SpaceLens</h1>
+          <span className="brand-name-wrap">
+            <h1 className="brand-name">SpaceLens</h1>
+            {updateAvailable && (
+              <span
+                className="update-dot"
+                aria-label={`Update v${updateAvailable} available`}
+                title={`Update v${updateAvailable} available`}
+              />
+            )}
+          </span>
         </button>
 
         {/* Primary View Switcher */}
@@ -201,7 +219,7 @@ export function TopBar({
             onClick={() => onViewChange('explorer')}
           >
             <LayoutGrid size={13} />
-            {copy?.explorerTab ?? 'Explorer'}
+            Explorer
           </button>
           <button
             id="view-archived-tab"
@@ -214,7 +232,7 @@ export function TopBar({
             }}
           >
             <Archive size={13} />
-            {copy?.archivedTab ?? 'Archived'}
+            Archived
             {archivedCount > 0 && <span className="tab-badge mono">{archivedCount}</span>}
           </button>
         </div>
@@ -419,8 +437,8 @@ export function TopBar({
           id="open-settings-btn"
           className="win-ctrl-btn"
           onClick={onOpenSettings}
-          title={copy?.settingsTitle ?? 'Settings'}
-          aria-label={copy?.settingsTitle ?? 'Settings'}
+          title="Settings"
+          aria-label="Settings"
         >
           <Settings size={14} strokeWidth={1.55} />
         </button>

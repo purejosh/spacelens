@@ -539,6 +539,7 @@ export function buildIsolatedSubtree(root: DiskNode, filter: ActiveFilter): Disk
 export interface StaleStats {
   totalBytes: number;
   totalCount: number;
+  filteredCount: number;
   categories: Array<{ category: FileCategory; size: number; count: number; percent: number }>;
   extensions: ExtensionStat[];
   files: FlatFileEntry[];
@@ -547,6 +548,8 @@ export interface StaleStats {
 /**
  * Single O(N) pass collecting stale files (modified > 0 && modified <= cutoffMs)
  * along with category/extension breakdowns and largest-first file list.
+ * Categories and extensions stay unfiltered so single-click highlights/dims
+ * matching rows (matching Treemap mode) without hiding siblings before double-click.
  */
 export function computeStaleStats(
   root: DiskNode,
@@ -558,12 +561,11 @@ export function computeStaleStats(
   const catMap = new Map<FileCategory, { size: number; count: number }>();
   let totalBytes = 0;
   let totalCount = 0;
+  let filteredCount = 0;
 
   function walk(node: DiskNode, path: string): void {
     if (!node.isDir) {
       if (node.modified <= 0 || node.modified > cutoffMs) return;
-      if (activeFilter?.category && node.category !== activeFilter.category) return;
-      if (activeFilter?.ext && (node.ext ?? '(no ext)') !== activeFilter.ext) return;
 
       totalBytes += node.size;
       totalCount += 1;
@@ -591,6 +593,10 @@ export function computeStaleStats(
         catMap.set(node.category, { size: node.size, count: 1 });
       }
 
+      if (activeFilter?.category && node.category !== activeFilter.category) return;
+      if (activeFilter?.ext && extKey !== activeFilter.ext) return;
+
+      filteredCount += 1;
       files.push({
         id: node.id,
         name: node.name,
@@ -644,6 +650,7 @@ export function computeStaleStats(
   return {
     totalBytes,
     totalCount,
+    filteredCount,
     categories,
     extensions,
     files: files.slice(0, 250),

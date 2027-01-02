@@ -588,13 +588,8 @@ pub fn recover_interrupted_transfers(db_path: &Path) -> Result<usize, String> {
 }
 
 /// Check reachability of each target root once, then verify each tracked archived item exists.
-/// Never scans unrelated files on target roots.
-pub fn refresh_archive_health(db_path: &Path) -> Result<Vec<ArchivedItem>, String> {
-    refresh_archive_health_with_active(db_path, &[])
-}
-
-/// Same as `refresh_archive_health`, but converts any `in_progress` item whose ID is not in
-/// `active_ids` into `interrupted`.
+/// Never scans unrelated files on target roots. Converts any `in_progress` item whose ID is not
+/// in `active_ids` into `interrupted`.
 pub fn refresh_archive_health_with_active(
     db_path: &Path,
     active_ids: &[String],
@@ -2430,18 +2425,18 @@ mod tests {
 
         // Externally delete archived file while target root remains online -> missing
         fs::remove_file(&archived.target_full_path).unwrap();
-        let checked = refresh_archive_health(&db).unwrap();
+        let checked = refresh_archive_health_with_active(&db, &[]).unwrap();
         assert_eq!(checked[0].status, ArchiveStatus::Missing);
 
         // Unplug target root -> offline_root; break_association must refuse!
         fs::remove_dir_all(&cold).unwrap();
-        let offline = refresh_archive_health(&db).unwrap();
+        let offline = refresh_archive_health_with_active(&db, &[]).unwrap();
         assert_eq!(offline[0].status, ArchiveStatus::OfflineRoot);
         assert!(break_association(&db, &archived.id).is_err());
 
         // Bring root back online -> missing again; break_association succeeds
         fs::create_dir_all(&cold).unwrap();
-        let missing = refresh_archive_health(&db).unwrap();
+        let missing = refresh_archive_health_with_active(&db, &[]).unwrap();
         assert_eq!(missing[0].status, ArchiveStatus::Missing);
         break_association(&db, &archived.id).unwrap();
         assert!(list_archived_items(&db).unwrap().is_empty());

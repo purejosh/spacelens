@@ -12,7 +12,6 @@ import {
   X,
 } from 'lucide-react';
 import type { LayoutMode, ThemeMode } from '../types/disk';
-import type { ThemeCopy } from '../lib/themeCopy';
 import { getThemeMeta, THEME_LIST, type ThemeGroup } from '../lib/themes';
 
 const THEME_GROUPS: ThemeGroup[] = ['Light', 'Dark', 'Special'];
@@ -29,7 +28,6 @@ interface SettingsModalProps {
   osScale: number;
   bandwidthLimitMb: number;
   maxConcurrentTransfers: number;
-  copy: ThemeCopy;
   onThemeChange: (theme: ThemeMode) => void;
   onLayoutChange: (mode: LayoutMode) => void;
   onUiScaleChange: (percent: number) => void;
@@ -45,7 +43,6 @@ export function SettingsModal({
   osScale,
   bandwidthLimitMb,
   maxConcurrentTransfers,
-  copy,
   onThemeChange,
   onLayoutChange,
   onUiScaleChange,
@@ -280,9 +277,9 @@ export function SettingsModal({
           </div>
           <div className="modal-title-group" style={{ flex: 1 }}>
             <h2 id="settings-modal-title" className="modal-title">
-              {copy.settingsTitle}
+              Settings
             </h2>
-            <p className="modal-desc">{copy.settingsSubtitle}</p>
+            <p className="modal-desc">Appearance, workspace layout, and transfer preferences.</p>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close settings">
             <X size={15} />
@@ -580,7 +577,6 @@ export function SettingsModal({
         )}
 
         <div className="modal-actions">
-          {copy.deckStamp && <span className="settings-deck-stamp mono">{copy.deckStamp}</span>}
           <button className="modal-btn secondary" onClick={onClose} autoFocus>
             Done
           </button>

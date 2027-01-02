@@ -126,7 +126,7 @@ export function Treemap({
     ctx.clearRect(0, 0, size.w, size.h);
 
     const isLight = isLightTheme(theme);
-    const isCyber = theme === 'cyberpunk';
+    const isCyber = theme === 'edgerunner';
     const groupBg = isCyber
       ? 'rgba(13, 24, 38, 0.62)'
       : isLight

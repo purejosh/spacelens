@@ -65,7 +65,18 @@ import {
 } from './lib/treeUtils';
 import { CATEGORY_META, formatBytes, formatCount } from './lib/categories';
 import { getProtectedInfo } from './lib/protectedPaths';
-import { getThemeCopy } from './lib/themeCopy';
+import {
+  isCustomNetworkShareId,
+  loadSavedNetworkShares,
+  saveNetworkShares,
+  shareToDriveInfo,
+  type SavedNetworkShare,
+} from './lib/networkShares';
+import {
+  checkForUpdates,
+  GITHUB_REPO_URL,
+  type UpdateCheckResult,
+} from './lib/updateChecker';
 import { TopBar, type AppView } from './components/TopBar';
 import { CapacityBar } from './components/CapacityBar';
 import { Treemap } from './components/Treemap';
@@ -244,6 +255,14 @@ export function App() {
   const [deleteErrors, setDeleteErrors] = useState<DeleteErrorReport | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [savedShares, setSavedShares] = useState<SavedNetworkShare[]>(() =>
+    loadSavedNetworkShares(),
+  );
+  const [updateState, setUpdateState] = useState<UpdateCheckResult>({
+    status: 'idle',
+    latestVersion: null,
+    releaseUrl: `${GITHUB_REPO_URL}/releases/latest`,
+  });
 
   const primaryColRef = useRef<HTMLDivElement | null>(null);
   const notifSeqRef = useRef(0);
@@ -609,7 +628,11 @@ export function App() {
         }
 
         const activeScan = scanResultRef.current;
-        if (activeScan && activeScan.mode !== 'demo') {
+        if (
+          activeScan &&
+          activeScan.mode !== 'demo' &&
+          !isCustomNetworkShareId(activeScan.drive.id)
+        ) {
           const stillConnected = nextDrives.some((d) => isSameMountedDrive(d, activeScan.drive));
           if (!stillConnected && !disconnectedDriveRef.current) {
             const wasScanning = Boolean(scanAbortRef.current);
@@ -1888,7 +1911,62 @@ export function App() {
   const isZoomed = Boolean(scanResult && zoomNode && zoomNode.id !== scanResult.root.id);
   const canGoUp = Boolean(zoomNode && treeIndex && treeIndex.parentById.has(zoomNode.id));
 
-  const copy = useMemo(() => getThemeCopy(theme), [theme]);
+  const combinedDrives = useMemo(() => {
+    const shareDrives = savedShares.map(shareToDriveInfo);
+    return [...drives, ...shareDrives];
+  }, [drives, savedShares]);
+
+  const handleAddShare = useCallback(
+    (label: string, path: string) => {
+      const entry: SavedNetworkShare = {
+        id: `net:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+        label,
+        path,
+        addedAt: Date.now(),
+      };
+      setSavedShares((prev) => {
+        const next = [...prev, entry];
+        saveNetworkShares(next);
+        return next;
+      });
+      showToast(`Added network share "${label}" — scans may take longer than local drives`);
+    },
+    [showToast],
+  );
+
+  const handleRemoveShare = useCallback(
+    (shareId: string) => {
+      setSavedShares((prev) => {
+        const next = prev.filter((s) => s.id !== shareId);
+        saveNetworkShares(next);
+        return next;
+      });
+      showToast('Removed saved network share');
+    },
+    [showToast],
+  );
+
+  const handleCheckUpdates = useCallback(async (silent = false) => {
+    setUpdateState((prev) => ({
+      ...prev,
+      status: 'checking',
+      error: undefined,
+    }));
+    const result = await checkForUpdates();
+    setUpdateState(result);
+    if (!silent && result.status === 'available') {
+      showToast(`Update available: SpaceLens v${result.latestVersion}`);
+    }
+  }, [showToast]);
+
+  // Silent non-blocking update check once after startup.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void handleCheckUpdates(true);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [handleCheckUpdates]);
+
   const interruptedCount = useMemo(
     () =>
       archivedItems.filter((i) => i.status === 'interrupted').length +
@@ -1916,27 +1994,27 @@ export function App() {
     const percent = totalBytes > 0 ? Math.min(100, Math.round((bytesCopied / totalBytes) * 100)) : 0;
     const baseLabel =
       hasArchive && !hasRestore
-        ? copy.statusTransferring
+        ? 'Transferring'
         : hasRestore && !hasArchive
           ? 'Restoring'
-          : copy.statusTransferring;
+          : 'Transferring';
     const label = allCancelling
-      ? copy.cancelling
+      ? 'Cancelling…'
       : allPausing
-        ? copy.pausing
+        ? 'Pausing…'
         : list.length > 1
           ? `${baseLabel} (${list.length})`
           : baseLabel;
     return { count: list.length, bytesCopied, totalBytes, percent, label, hasArchive, hasRestore };
-  }, [activeTransfers, copy]);
+  }, [activeTransfers]);
 
   return (
     <div className="app-shell">
       <TopBar
         activeView={activeView}
         archivedCount={archivedItems.length}
-        drives={drives}
-        activeDrive={scanResult?.drive ?? drives[0] ?? null}
+        drives={combinedDrives}
+        activeDrive={scanResult?.drive ?? combinedDrives[0] ?? null}
         activeDriveDisconnected={Boolean(disconnectedDrive)}
         drivePickerSignal={drivePickerSignal}
         scanMode={scanResult?.mode ?? 'demo'}
@@ -1947,7 +2025,7 @@ export function App() {
         searchText={searchText}
         hasActiveFilter={Boolean(activeFilter.category || activeFilter.ext)}
         theme={theme}
-        copy={copy}
+        updateAvailable={updateState.status === 'available' ? updateState.latestVersion : null}
         onViewChange={handleViewChange}
         onOpenAllDisks={() => {
           void refreshDrives();
@@ -1980,7 +2058,6 @@ export function App() {
           isZoomed={isZoomed}
           isScanning={isScanning}
           driveDisconnected={Boolean(disconnectedDrive)}
-          copy={copy}
           categories={subtreeStats.categories}
           elapsedMs={scanResult.elapsedMs}
           activeFilter={activeFilter}
@@ -2000,13 +2077,7 @@ export function App() {
           <div className="disconnect-banner-main">
             <Unplug size={14} className="disconnect-banner-icon" />
             <span>
-              {theme === 'cyberpunk' ? (
-                <>
-                  <strong>{copy.disconnectBanner}</strong> —{' '}
-                  {disconnectedDrive.drive.label} (
-                  <span className="mono">{disconnectedDrive.drive.path}</span>)
-                </>
-              ) : disconnectedDrive.midScan ? (
+              {disconnectedDrive.midScan ? (
                 <>
                   Scan stopped — <strong>{disconnectedDrive.drive.label}</strong> (
                   <span className="mono">{disconnectedDrive.drive.path}</span>) was disconnected.
@@ -2053,7 +2124,7 @@ export function App() {
       <main className="workspace">
         {activeView === 'disks' ? (
           <DisksView
-            drives={drives}
+            drives={combinedDrives}
             activeDrive={scanResult?.drive ?? null}
             isAdmin={isAdmin}
             onRefresh={() => void refreshDrives()}
@@ -2061,6 +2132,8 @@ export function App() {
               setActiveView('explorer');
               void executeScan(drive);
             }}
+            onAddShare={handleAddShare}
+            onRemoveShare={handleRemoveShare}
             onOpenPath={(p) => void handleReveal(p)}
             onBack={() => setActiveView('explorer')}
           />
@@ -2072,7 +2145,6 @@ export function App() {
             queuedTransfers={queuedTransfers}
             pausedRestores={pausedRestores}
             isRefreshing={isRefreshingArchive}
-            copy={copy}
             onRefreshHealth={() => void handleRefreshArchiveHealth()}
             onOpenSettings={() => setArchiveSettingsOpen(true)}
             onOpenTransfers={() => setTransfersOpen(true)}
@@ -2301,7 +2373,7 @@ export function App() {
                 searchState.hasQuery
                   ? searchState.matchedCount
                   : mapViewMode === 'heatmap' && staleStats
-                    ? staleStats.totalCount
+                    ? staleStats.filteredCount
                     : searchState.hasFiltering
                       ? searchState.matchedCount
                       : subtreeStats.topFiles.length
@@ -2325,7 +2397,6 @@ export function App() {
               onSelectFile={handleSelectFileResult}
               onHoverFile={setHoveredId}
               onApplySearch={handleSearchChange}
-              noResultsText={copy.noSearchResults}
             />
           </>
         )}
@@ -2363,18 +2434,18 @@ export function App() {
             >
               <AlertTriangle size={11} />
               <span>
-                {interruptedCount} {copy.statusInterrupted}
+                {interruptedCount} Interrupted
               </span>
             </button>
           ) : isScanning ? (
             <span className="scan-pill" role="status" aria-live="polite">
               <Loader2 size={11} className="spin" />
-              <span>{scanProgress?.phase ?? copy.scanning}</span>
+              <span>{scanProgress?.phase ?? 'Scanning…'}</span>
               {scanProgress && scanProgress.recordsScanned > 0 && (
                 <span className="mono">{formatCount(scanProgress.recordsScanned)}</span>
               )}
               <button className="scan-cancel-inline" onClick={handleCancelScan}>
-                {copy.cancel}
+                Cancel
               </button>
             </span>
           ) : scanResult?.mode === 'mft' || !isTauriRuntime() ? (
@@ -2410,7 +2481,7 @@ export function App() {
             ))}
         </div>
 
-        {theme === 'cyberpunk' && (
+        {theme === 'edgerunner' && (
           <div className="cyber-status-center">
             <span className="cyber-hatch" aria-hidden="true" />
             <span className="cyber-brand-jp" tabIndex={0} aria-label="スペースレンズ — It says SpaceLens, choom!">
@@ -2444,7 +2515,6 @@ export function App() {
           hasFilter={Boolean(activeFilter.category || activeFilter.ext)}
           archiveTargets={archiveTargets}
           driveDisconnected={Boolean(disconnectedDrive)}
-          copy={copy}
           onClose={() => setContextMenu(null)}
           onZoom={(node) => navigateToFolder(node.id)}
           onCopyPath={(p) => void handleCopyPath(p)}
@@ -2465,7 +2535,6 @@ export function App() {
           osScale={osScale}
           bandwidthLimitMb={bandwidthLimitMb}
           maxConcurrentTransfers={maxConcurrentTransfers}
-          copy={copy}
           onThemeChange={setTheme}
           onLayoutChange={setLayoutMode}
           onUiScaleChange={(pct) => applyUiScale(pct)}
@@ -2478,7 +2547,6 @@ export function App() {
       {archiveSettingsOpen && (
         <ArchiveSettingsModal
           targets={archiveTargets}
-          copy={copy}
           onClose={() => setArchiveSettingsOpen(false)}
           onAdd={async (label, rootPath) => {
             const added = await addArchiveTarget(label, rootPath);
@@ -2514,7 +2582,6 @@ export function App() {
           totalBytes={pendingDelete.totalBytes}
           permanent={pendingDelete.permanent}
           platform={platform}
-          copy={copy}
           onCancel={() => setPendingDelete(null)}
           onConfirm={() => void executePendingDelete()}
         />
@@ -2535,7 +2602,6 @@ export function App() {
           queuedTransfers={queuedTransfers}
           archivedItems={archivedItems}
           pausedRestores={pausedRestores}
-          copy={copy}
           onPauseOne={(p) => void handlePauseOneProgress(p)}
           onCancelOne={(p) => void handleCancelOneProgress(p)}
           onCancelAll={() => void handleCancelAllTransfers()}
@@ -2555,7 +2621,6 @@ export function App() {
           permanent={pendingArchiveDelete.permanent}
           networkShare={pendingArchiveDelete.networkShare}
           platform={platform}
-          copy={copy}
           onCancel={() => setPendingArchiveDelete(null)}
           onConfirm={() => void executePendingArchiveDelete()}
         />
@@ -2622,7 +2687,13 @@ export function App() {
       )}
 
       {aboutOpen && (
-        <AboutDialog theme={theme} platform={platform} onClose={() => setAboutOpen(false)} />
+        <AboutDialog
+          theme={theme}
+          platform={platform}
+          updateState={updateState}
+          onCheckUpdates={() => void handleCheckUpdates(false)}
+          onClose={() => setAboutOpen(false)}
+        />
       )}
 
       <SearchOverlay
@@ -2633,7 +2704,6 @@ export function App() {
         matchedCount={searchState.matchedCount}
         matchedBytes={searchState.matchedBytes}
         hasQuery={searchState.hasQuery}
-        noResultsText={copy.noSearchResults}
         onSearchChange={setSearchText}
         onClearCategory={() => setActiveFilter((prev) => ({ ...prev, category: undefined }))}
         onClearExt={() => setActiveFilter((prev) => ({ ...prev, ext: undefined }))}

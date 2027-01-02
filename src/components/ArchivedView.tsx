@@ -26,7 +26,6 @@ import type {
   QueuedTransfer,
 } from '../types/disk';
 import { formatBytes, formatRelativeDate } from '../lib/categories';
-import type { ThemeCopy } from '../lib/themeCopy';
 
 function isUncPath(path: string): boolean {
   const p = path.trim();
@@ -45,7 +44,6 @@ interface ArchivedViewProps {
   queuedTransfers?: QueuedTransfer[];
   pausedRestores: Record<string, PausedRestore>;
   isRefreshing: boolean;
-  copy: ThemeCopy;
   onRefreshHealth: () => void;
   onOpenSettings: () => void;
   onOpenTransfers: () => void;
@@ -63,18 +61,18 @@ interface ArchivedViewProps {
   onOpenPath: (path: string) => void;
 }
 
-function statusMeta(status: ArchiveStatus, copy: ThemeCopy): { label: string; className: string } {
+function statusMeta(status: ArchiveStatus): { label: string; className: string } {
   switch (status) {
     case 'healthy':
-      return { label: copy.statusHealthy, className: 'status-pill healthy' };
+      return { label: 'Healthy', className: 'status-pill healthy' };
     case 'offline_root':
-      return { label: copy.statusOffline, className: 'status-pill offline' };
+      return { label: 'Offline Root', className: 'status-pill offline' };
     case 'missing':
-      return { label: copy.statusMissing, className: 'status-pill missing' };
+      return { label: 'Missing', className: 'status-pill missing' };
     case 'in_progress':
-      return { label: copy.statusTransferring, className: 'status-pill progress' };
+      return { label: 'Transferring', className: 'status-pill progress' };
     case 'interrupted':
-      return { label: copy.statusInterrupted, className: 'status-pill interrupted' };
+      return { label: 'Interrupted', className: 'status-pill interrupted' };
   }
 }
 
@@ -94,7 +92,6 @@ export function ArchivedView({
   queuedTransfers = [],
   pausedRestores,
   isRefreshing,
-  copy,
   onRefreshHealth,
   onOpenSettings,
   onOpenTransfers,
@@ -207,7 +204,7 @@ export function ArchivedView({
             title={isRestoring ? 'Pause restore and keep partial files' : 'Pause transfer and keep partial files'}
             onClick={() => onPauseTransfer(item)}
           >
-            {copy.pause}
+            Pause
           </button>
           <button
             type="button"
@@ -240,7 +237,7 @@ export function ArchivedView({
             title="Resume restore from verified offset"
             onClick={() => onResumePausedRestore(pausedRestore)}
           >
-            {copy.resume}
+            Resume
           </button>
           <button
             type="button"
@@ -272,7 +269,7 @@ export function ArchivedView({
             title="Resume transfer from verified offset"
             onClick={() => onResumeTransfer(item)}
           >
-            {copy.resume}
+            Resume
           </button>
           <button
             type="button"
@@ -319,7 +316,7 @@ export function ArchivedView({
             disabled
             title="Target root is offline"
           >
-            {copy.restore}
+            Restore
           </button>
         </div>
       );
@@ -333,7 +330,7 @@ export function ArchivedView({
           title={`Restore from ${item.targetLabel}`}
           onClick={() => onRestore(item)}
         >
-          {copy.restore}
+          Restore
         </button>
         <button
           type="button"
@@ -365,13 +362,13 @@ export function ArchivedView({
         ? { label: 'Restoring', className: 'status-pill progress' }
         : isPausedRestore
           ? { label: 'Restore paused', className: 'status-pill interrupted' }
-          : statusMeta(item.status, copy);
+          : statusMeta(item.status);
 
     const statusLabel = isTransferring
       ? prog?.stopping === 'pausing'
-        ? copy.pausing
+        ? 'Pausing…'
         : prog?.stopping === 'cancelling'
-          ? copy.cancelling
+          ? 'Cancelling…'
           : isVerifying
             ? 'Verifying…'
             : meta.label
@@ -397,9 +394,9 @@ export function ArchivedView({
       : isVerifying
         ? 'Verifying resume checkpoint against target disk…'
         : isPausedRestore && pausedRestore
-          ? `${pct}% restored (${formatBytes(pausedRestore.bytesCopied)} / ${formatBytes(pausedRestore.totalBytes)}) — click ${copy.resume} to continue`
+          ? `${pct}% restored (${formatBytes(pausedRestore.bytesCopied)} / ${formatBytes(pausedRestore.totalBytes)}) — click $Resume to continue`
           : isInterrupted && item.bytesCopied && item.sizeBytes > 0
-            ? `${pct}% transferred (${formatBytes(item.bytesCopied)} / ${formatBytes(item.sizeBytes)}) — click ${copy.resume} to continue`
+            ? `${pct}% transferred (${formatBytes(item.bytesCopied)} / ${formatBytes(item.sizeBytes)}) — click $Resume to continue`
             : offlineTip;
     const isStopping = Boolean(prog?.stopping);
     const barDirectionClass = isRestoring || isPausedRestore ? 'restore' : '';
@@ -489,7 +486,7 @@ export function ArchivedView({
       <div className="archived-toolbar">
         <div className="archived-summary">
           <Archive size={15} style={{ color: 'var(--accent)' }} />
-          <span className="archived-title">{copy.archiveTitle}</span>
+          <span className="archived-title">Archive</span>
           <span className="pane-subtitle mono">
             · {items.length} item{items.length === 1 ? '' : 's'} · {formatBytes(totalBytes)} ·{' '}
             {targets.length} {targets.length === 1 ? 'node' : 'nodes'}
@@ -502,7 +499,7 @@ export function ArchivedView({
             onClick={onOpenSettings}
           >
             <Settings size={13} />
-            {copy.targetsBtn}
+            Targets
           </button>
           <button
             id="archive-refresh-health-btn"
@@ -523,8 +520,8 @@ export function ArchivedView({
             No archived items tracked yet
           </span>
           <span>
-            Right-click any file or folder in {copy.explorerTab} and choose{' '}
-            <strong>{copy.archiveTo}</strong>.
+            Right-click any file or folder in Explorer and choose{' '}
+            <strong>Archive to</strong>.
           </span>
           {targets.length === 0 && (
             <button
@@ -533,7 +530,7 @@ export function ArchivedView({
               onClick={onOpenSettings}
             >
               <Settings size={13} />
-              Configure {copy.targetsBtn}
+              Configure Targets
             </button>
           )}
         </div>
@@ -638,7 +635,7 @@ export function ArchivedView({
               }}
             >
               <RotateCcw size={14} />
-              {copy.restore}
+              Restore
             </button>
 
             {menu.item.status === 'healthy' && !menuBusy && !menuPausedRestore && (
@@ -670,7 +667,7 @@ export function ArchivedView({
                   }}
                 >
                   <Pause size={14} />
-                  {copy.pause} {menuProg?.op === 'restore' ? 'Restore' : 'Transfer'}
+                  Pause {menuProg?.op === 'restore' ? 'Restore' : 'Transfer'}
                 </button>
                 <button
                   id="archive-menu-cancel"
@@ -683,7 +680,7 @@ export function ArchivedView({
                   }}
                 >
                   <X size={14} />
-                  {copy.cancel} {menuProg?.op === 'restore' ? 'Restore' : 'Transfer'}
+                  Cancel {menuProg?.op === 'restore' ? 'Restore' : 'Transfer'}
                 </button>
               </>
             )}
@@ -700,7 +697,7 @@ export function ArchivedView({
                   }}
                 >
                   <Play size={14} />
-                  {copy.resume} Restore
+                  Resume Restore
                 </button>
                 <button
                   id="archive-menu-discard-restore"
@@ -730,7 +727,7 @@ export function ArchivedView({
                   }}
                 >
                   <Play size={14} />
-                  {copy.resume} Transfer
+                  Resume Transfer
                 </button>
                 <button
                   id="archive-menu-discard"

@@ -12,7 +12,6 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { ArchiveTarget, DiskNode } from '../types/disk';
-import type { ThemeCopy } from '../lib/themeCopy';
 import { getProtectedInfo } from '../lib/protectedPaths';
 
 export interface ContextMenuState {
@@ -28,7 +27,6 @@ interface ContextMenuProps {
   hasFilter: boolean;
   archiveTargets: ArchiveTarget[];
   driveDisconnected?: boolean;
-  copy?: ThemeCopy;
   onClose: () => void;
   onZoom: (node: DiskNode) => void;
   onCopyPath: (path: string) => void;
@@ -45,7 +43,6 @@ export function ContextMenu({
   hasFilter,
   archiveTargets,
   driveDisconnected = false,
-  copy,
   onClose,
   onZoom,
   onCopyPath,
@@ -155,7 +152,7 @@ export function ContextMenu({
               }}
             >
               <Archive size={14} />
-              {copy?.archiveTo ?? 'Archive to'}… (configure target)
+              Archive to… (configure target)
             </button>
           ) : archiveTargets.length === 1 ? (
             <button
@@ -170,7 +167,7 @@ export function ContextMenu({
               }}
             >
               <Archive size={14} />
-              {copy?.archiveTo ?? 'Archive to'} → {archiveTargets[0].label}
+              Archive to → {archiveTargets[0].label}
             </button>
           ) : (
             <div
@@ -191,7 +188,7 @@ export function ContextMenu({
                 onClick={() => setArchiveSubOpen((o) => !o)}
               >
                 <Archive size={14} />
-                <span style={{ flex: 1 }}>{copy?.archiveTo ?? 'Archive to'}</span>
+                <span style={{ flex: 1 }}>Archive to</span>
                 <ChevronRight size={13} opacity={0.65} />
               </button>
               {!driveDisconnected && archiveSubOpen && (

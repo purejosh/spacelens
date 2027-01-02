@@ -11,7 +11,7 @@ interface SearchOverlayProps {
   matchedCount: number;
   matchedBytes: number;
   hasQuery: boolean;
-  noResultsText: string;
+  noResultsText?: string;
   onSearchChange: (val: string) => void;
   onClearCategory: () => void;
   onClearExt: () => void;
@@ -36,7 +36,7 @@ export function SearchOverlay({
   matchedCount,
   matchedBytes,
   hasQuery,
-  noResultsText,
+  noResultsText = 'No files match the current query or filter.',
   onSearchChange,
   onClearCategory,
   onClearExt,

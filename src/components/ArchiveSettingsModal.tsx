@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Archive, Pencil, Plus, Trash2, X } from 'lucide-react';
 import type { ArchiveTarget } from '../types/disk';
-import type { ThemeCopy } from '../lib/themeCopy';
 
 function isUncPath(path: string): boolean {
   const p = path.trim();
@@ -10,7 +9,6 @@ function isUncPath(path: string): boolean {
 
 interface ArchiveSettingsModalProps {
   targets: ArchiveTarget[];
-  copy?: ThemeCopy;
   onClose: () => void;
   onAdd: (label: string, rootPath: string) => Promise<void>;
   onUpdate: (id: string, label: string, rootPath: string) => Promise<void>;
@@ -19,7 +17,6 @@ interface ArchiveSettingsModalProps {
 
 export function ArchiveSettingsModal({
   targets,
-  copy,
   onClose,
   onAdd,
   onUpdate,
@@ -97,7 +94,7 @@ export function ArchiveSettingsModal({
           </div>
           <div className="modal-title-group" style={{ flex: 1 }}>
             <h2 id="archive-settings-title" className="modal-title">
-              {copy?.targetsTitle ?? 'Archive Targets'}
+              Archive Targets
             </h2>
             <p className="modal-desc">
               Add local drives or network shares (SMB/NFS) as archive destinations. Each target
