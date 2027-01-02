@@ -35,8 +35,7 @@ pub fn classify_extension(ext: &str) -> FileCategory {
 
         // AI & Models
         "safetensors" | "gguf" | "ggml" | "ckpt" | "pt" | "pth" | "onnx" | "lora" | "vae"
-        | "mlx" | "tflite" | "pb" | "h5" | "hdf5" | "pkl" | "pickle" | "joblib" | "npy"
-        | "npz" | "tensor" | "trt" | "mlmodel" | "msgpack" => FileCategory::Model,
+        | "mlx" | "tflite" | "joblib" | "tensor" | "trt" | "mlmodel" => FileCategory::Model,
 
         // Apps, Games & Executables
         "exe" | "msi" | "msix" | "appx" | "appxbundle" | "msixbundle" | "jar" | "apk" | "aab"
@@ -122,5 +121,9 @@ mod tests {
         assert_eq!(classify_extension("minizip"), FileCategory::Archive);
         assert_eq!(classify_extension("zst"), FileCategory::Archive);
         assert_eq!(classify_extension("ts"), FileCategory::Code);
+
+        for ext in ["msgpack", "pkl", "pickle", "h5", "hdf5", "npy", "npz", "pb"] {
+            assert_eq!(classify_extension(ext), FileCategory::Other);
+        }
     }
 }

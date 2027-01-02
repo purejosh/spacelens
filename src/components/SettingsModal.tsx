@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Columns2, LayoutGrid, ListTree, Moon, Settings, Sun, X, Zap } from 'lucide-react';
+import { Check, ChevronDown, Columns2, LayoutGrid, ListTree, Settings, X } from 'lucide-react';
 import type { LayoutMode, ThemeMode } from '../types/disk';
 import type { ThemeCopy } from '../lib/themeCopy';
+import { getThemeMeta, THEME_LIST, type ThemeGroup } from '../lib/themes';
+
+const THEME_GROUPS: ThemeGroup[] = ['Light', 'Dark', 'Special'];
 
 interface SettingsModalProps {
   theme: ThemeMode;
@@ -28,6 +31,8 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [prevUiScale, setPrevUiScale] = useState(uiScale);
   const [draftScale, setDraftScale] = useState(uiScale);
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const themeMenuRef = useRef<HTMLDivElement>(null);
   const debounceRef = useRef<number | null>(null);
   const draggingRef = useRef(false);
   const latestDraftRef = useRef(uiScale);
@@ -44,6 +49,17 @@ export function SettingsModal({
       latestDraftRef.current = uiScale;
     }
   }, [uiScale]);
+
+  useEffect(() => {
+    if (!themeMenuOpen) return;
+    function onOutside(e: MouseEvent) {
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+        setThemeMenuOpen(false);
+      }
+    }
+    window.addEventListener('mousedown', onOutside);
+    return () => window.removeEventListener('mousedown', onOutside);
+  }, [themeMenuOpen]);
 
   useEffect(() => {
     function finishDrag() {
@@ -70,11 +86,18 @@ export function SettingsModal({
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (themeMenuOpen) {
+          e.stopPropagation();
+          setThemeMenuOpen(false);
+        } else {
+          onClose();
+        }
+      }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, themeMenuOpen]);
 
   function handleSliderInput(next: number) {
     setDraftScale(next);
@@ -112,6 +135,7 @@ export function SettingsModal({
   }
 
   const effectivePct = Math.round(osScale * draftScale);
+  const activeTheme = getThemeMeta(theme);
 
   return (
     <div
@@ -139,31 +163,79 @@ export function SettingsModal({
 
         <div className="settings-group">
           <div className="settings-section-label">Theme</div>
-          <div className="settings-segmented" role="group" aria-label="Color theme">
+          <div className="theme-select-wrap" ref={themeMenuRef}>
             <button
-              id="settings-theme-light-btn"
-              className={`settings-seg-btn ${theme === 'light' ? 'active' : ''}`}
-              onClick={() => onThemeChange('light')}
+              type="button"
+              id="settings-theme-dropdown-btn"
+              className={`theme-select-trigger ${themeMenuOpen ? 'open' : ''}`}
+              aria-haspopup="listbox"
+              aria-expanded={themeMenuOpen}
+              onClick={() => setThemeMenuOpen((o) => !o)}
             >
-              <Sun size={14} />
-              Light
+              <span className="theme-select-left">
+                <span className="theme-swatches" aria-hidden="true">
+                  {activeTheme.swatches.map((hex, i) => (
+                    <span
+                      key={i}
+                      className="theme-swatch-dot"
+                      style={{ background: hex }}
+                    />
+                  ))}
+                </span>
+                <span className="theme-select-label">{activeTheme.label}</span>
+                <span className="theme-select-group-tag">{activeTheme.group}</span>
+              </span>
+              <ChevronDown
+                size={14}
+                style={{
+                  opacity: 0.7,
+                  transform: themeMenuOpen ? 'rotate(180deg)' : undefined,
+                  transition: 'transform 140ms ease',
+                }}
+              />
             </button>
-            <button
-              id="settings-theme-dark-btn"
-              className={`settings-seg-btn ${theme === 'dark' ? 'active' : ''}`}
-              onClick={() => onThemeChange('dark')}
-            >
-              <Moon size={14} />
-              Dark
-            </button>
-            <button
-              id="settings-theme-cyberpunk-btn"
-              className={`settings-seg-btn ${theme === 'cyberpunk' ? 'active' : ''}`}
-              onClick={() => onThemeChange('cyberpunk')}
-            >
-              <Zap size={14} />
-              {copy.themeLabel}
-            </button>
+
+            {themeMenuOpen && (
+              <div className="theme-select-menu glass-panel" role="listbox" aria-label="Color theme">
+                {THEME_GROUPS.map((group) => {
+                  const items = THEME_LIST.filter((t) => t.group === group);
+                  return (
+                    <div key={group} className="theme-select-section">
+                      <div className="theme-select-group-label">{group}</div>
+                      {items.map((item) => {
+                        const selected = item.id === theme;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            id={`settings-theme-${item.id}-btn`}
+                            role="option"
+                            aria-selected={selected}
+                            className={`theme-select-option ${selected ? 'active' : ''}`}
+                            onClick={() => {
+                              onThemeChange(item.id);
+                              setThemeMenuOpen(false);
+                            }}
+                          >
+                            <span className="theme-swatches" aria-hidden="true">
+                              {item.swatches.map((hex, i) => (
+                                <span
+                                  key={i}
+                                  className="theme-swatch-dot"
+                                  style={{ background: hex }}
+                                />
+                              ))}
+                            </span>
+                            <span className="theme-select-opt-label">{item.label}</span>
+                            {selected && <Check size={13} style={{ color: 'var(--accent-text)' }} />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
@@ -235,6 +307,11 @@ export function SettingsModal({
             />
             <span className="settings-scale-bound mono">200%</span>
           </div>
+          <p className="settings-scale-hint">
+            Shortcuts: <span className="kbd-hint">Ctrl</span> <span className="kbd-hint">−</span> /{' '}
+            <span className="kbd-hint">+</span> to resize · <span className="kbd-hint">Ctrl</span>{' '}
+            <span className="kbd-hint">0</span> to reset
+          </p>
         </div>
 
         <div className="modal-actions">

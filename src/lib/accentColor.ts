@@ -146,7 +146,7 @@ export function buildAccentPalette(rawHex: string, theme: ThemeMode): AccentPale
  */
 export function applyAccentPalette(rawHex: string | null, theme: ThemeMode): void {
   const root = document.documentElement;
-  if (!rawHex || theme === 'cyberpunk') {
+  if (!rawHex || (theme !== 'light' && theme !== 'dark')) {
     root.style.removeProperty('--accent');
     root.style.removeProperty('--accent-soft');
     root.style.removeProperty('--accent-border');

@@ -41,7 +41,7 @@ interface TopBarProps {
   canGoForward: boolean;
   canGoUp: boolean;
   searchText: string;
-  searchInputRef: React.RefObject<HTMLInputElement | null>;
+  hasActiveFilter?: boolean;
   theme: ThemeMode;
   copy?: ThemeCopy;
   onViewChange: (view: AppView) => void;
@@ -53,7 +53,8 @@ interface TopBarProps {
   onGoForward: () => void;
   onGoUp: () => void;
   onNavigateBreadcrumb: (nodeId: number) => void;
-  onSearchChange: (val: string) => void;
+  onOpenSearch: () => void;
+  onClearSearch: () => void;
   onRequestClose?: () => void;
 }
 
@@ -70,7 +71,7 @@ export function TopBar({
   canGoForward,
   canGoUp,
   searchText,
-  searchInputRef,
+  hasActiveFilter = false,
   theme,
   copy,
   onViewChange,
@@ -82,14 +83,13 @@ export function TopBar({
   onGoForward,
   onGoUp,
   onNavigateBreadcrumb,
-  onSearchChange,
+  onOpenSearch,
+  onClearSearch,
   onRequestClose,
 }: TopBarProps) {
   const [driveMenuOpen, setDriveMenuOpen] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
-  const searchWrapRef = useRef<HTMLDivElement>(null);
   const lastSignalRef = useRef(drivePickerSignal);
 
   useEffect(() => {
@@ -110,24 +110,6 @@ export function TopBar({
     window.addEventListener('mousedown', onClick);
     return () => window.removeEventListener('mousedown', onClick);
   }, [driveMenuOpen]);
-
-  useEffect(() => {
-    if (!searchOpen) return;
-    function onDown(ev: MouseEvent) {
-      if (searchWrapRef.current && !searchWrapRef.current.contains(ev.target as Node)) {
-        setSearchOpen(false);
-      }
-    }
-    function onKey(ev: KeyboardEvent) {
-      if (ev.key === 'Escape') setSearchOpen(false);
-    }
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [searchOpen]);
 
   // Track window maximized state cleanly inside Tauri desktop
   useEffect(() => {
@@ -225,7 +207,6 @@ export function TopBar({
             className={`view-tab-btn ${activeView === 'archived' ? 'active' : ''}`}
             onClick={() => {
               setDriveMenuOpen(false);
-              setSearchOpen(false);
               onViewChange('archived');
             }}
           >
@@ -379,54 +360,38 @@ export function TopBar({
           </nav>
         </div>
 
-        {/* Search (collapses into an icon + popover at narrow widths / high zoom) */}
-        <div className={`search-wrap ${searchOpen ? 'open' : ''}`} ref={searchWrapRef}>
+        {/* Compact search trigger (opens SearchOverlay via click, /, or Ctrl+K) */}
+        <div className="search-trigger-group">
           <button
             type="button"
-            id="compact-search-toggle-btn"
-            className={`icon-btn search-toggle-btn ${searchOpen || searchText ? 'active' : ''}`}
-            onClick={() => {
-              const next = !searchOpen;
-              setSearchOpen(next);
-              if (next) {
-                window.setTimeout(() => {
-                  searchInputRef.current?.focus();
-                  searchInputRef.current?.select();
-                }, 0);
-              }
-            }}
+            id="open-search-btn"
+            className={`search-trigger-btn ${searchText.trim() || hasActiveFilter ? 'active' : ''}`}
+            onClick={onOpenSearch}
             title="Search files (/ or Ctrl+K)"
             aria-label="Search files"
-            aria-expanded={searchOpen}
           >
-            <Search size={15} />
-            {searchText && <span className="search-active-dot" aria-hidden="true" />}
-          </button>
-          <div className="search-box">
             <Search size={14} />
-            <input
-              ref={searchInputRef}
-              id="global-search-input"
-              className="search-input"
-              type="text"
-              value={searchText}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder={copy?.searchPlaceholder ?? 'Search (*.iso, >1gb)'}
-              aria-label="Search files"
-            />
-            {searchText ? (
-              <button
-                className="clear-mini"
-                onClick={() => onSearchChange('')}
-                aria-label="Clear search"
-                title="Clear search (Esc)"
-              >
-                <X size={12} />
-              </button>
+            {searchText.trim() ? (
+              <span className="search-trigger-query mono">{searchText.trim()}</span>
+            ) : hasActiveFilter ? (
+              <span className="search-trigger-label">Filtered</span>
             ) : (
-              <span className="kbd-hint">/</span>
+              <span className="search-trigger-label">Search</span>
             )}
-          </div>
+            {!searchText.trim() && !hasActiveFilter && <span className="kbd-hint hide-sm">/</span>}
+          </button>
+          {(searchText.trim() || hasActiveFilter) && (
+            <button
+              type="button"
+              id="clear-search-btn"
+              className="search-trigger-clear"
+              onClick={onClearSearch}
+              title="Clear search and filters"
+              aria-label="Clear search and filters"
+            >
+              <X size={12} />
+            </button>
+          )}
         </div>
           </>
         )}

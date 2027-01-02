@@ -1,4 +1,3 @@
-import { useMemo } from 'react';
 import { FileSearch, Layers, RotateCcw } from 'lucide-react';
 import type {
   ActiveFilter,
@@ -7,7 +6,6 @@ import type {
   FlatFileEntry,
 } from '../types/disk';
 import { CATEGORY_META, formatBytes, formatCompactCount } from '../lib/categories';
-import { parseSearchQuery } from '../lib/treeUtils';
 
 export type RailTab = 'types' | 'files';
 
@@ -17,7 +15,9 @@ interface InspectorRailProps {
   categories: Array<{ category: FileCategory; size: number; count: number; percent: number }>;
   extensions: ExtensionStat[];
   files: FlatFileEntry[];
+  matchedCount: number;
   activeFilter: ActiveFilter;
+  isQueryActive: boolean;
   searchText: string;
   selectedId: number | null;
   onToggleCategory: (category: FileCategory) => void;
@@ -35,7 +35,9 @@ export function InspectorRail({
   categories,
   extensions,
   files,
+  matchedCount,
   activeFilter,
+  isQueryActive,
   searchText,
   selectedId,
   onToggleCategory,
@@ -49,27 +51,9 @@ export function InspectorRail({
   const maxCatSize = Math.max(1, categories[0]?.size ?? 1);
   const maxExtSize = Math.max(1, extensions[0]?.size ?? 1);
 
-  const parsedQuery = useMemo(() => parseSearchQuery(searchText), [searchText]);
-
-  const filteredFiles = useMemo(() => {
-    const out: FlatFileEntry[] = [];
-    for (const f of files) {
-      if (activeFilter.category && f.category !== activeFilter.category) continue;
-      if (activeFilter.ext && f.ext !== activeFilter.ext) continue;
-      if (parsedQuery.extFilter && f.ext !== parsedQuery.extFilter) continue;
-      if (parsedQuery.minBytes !== undefined && f.size < parsedQuery.minBytes) continue;
-      if (parsedQuery.maxBytes !== undefined && f.size > parsedQuery.maxBytes) continue;
-      if (parsedQuery.glob && !parsedQuery.glob.test(f.name)) continue;
-      if (!parsedQuery.glob && parsedQuery.text && !f.name.toLowerCase().includes(parsedQuery.text)) {
-        continue;
-      }
-      out.push(f);
-      if (out.length >= 120) break;
-    }
-    return out;
-  }, [files, activeFilter, parsedQuery]);
-
+  const filteredFiles = files.slice(0, 120);
   const hasFilter = Boolean(activeFilter.category || activeFilter.ext);
+  const hasAnyConstraint = hasFilter || isQueryActive;
 
   return (
     <aside className="inspector-rail glass-panel" aria-label="File type breakdown and search">
@@ -83,6 +67,7 @@ export function InspectorRail({
         >
           <Layers size={13} />
           File Types
+          {isQueryActive && <span className="rail-filter-dot" aria-label="Filtered by search" />}
         </button>
         <button
           id="rail-tab-files"
@@ -92,15 +77,15 @@ export function InspectorRail({
           onClick={() => onTabChange('files')}
         >
           <FileSearch size={13} />
-          {searchText.trim() ? 'Results' : 'Top Files'}
+          {isQueryActive ? 'Results' : 'Top Files'}
         </button>
       </div>
 
       {tab === 'types' ? (
         <div className="rail-scroll">
           <div className="rail-section-label">
-            <span>Categories</span>
-            {hasFilter && (
+            <span>{isQueryActive ? 'Categories (Filtered)' : 'Categories'}</span>
+            {hasAnyConstraint && (
               <button
                 onClick={onClearFilter}
                 style={{
@@ -150,10 +135,13 @@ export function InspectorRail({
                 </button>
               );
             })}
+            {categories.length === 0 && (
+              <div className="rail-empty-inline">No matching categories.</div>
+            )}
           </div>
 
           <div className="rail-section-label">
-            <span>Extensions</span>
+            <span>{isQueryActive ? 'Extensions (Filtered)' : 'Extensions'}</span>
             <span className="mono">{extensions.length}</span>
           </div>
 
@@ -193,8 +181,12 @@ export function InspectorRail({
       ) : (
         <div className="rail-scroll">
           <div className="rail-section-label">
-            <span>{searchText.trim() ? 'Matching Files' : 'Largest Files'}</span>
-            <span className="mono">{filteredFiles.length}</span>
+            <span>{isQueryActive ? 'Matching Files' : 'Largest Files'}</span>
+            <span className="mono">
+              {hasAnyConstraint && matchedCount > filteredFiles.length
+                ? `${filteredFiles.length} / ${matchedCount}`
+                : matchedCount || filteredFiles.length}
+            </span>
           </div>
 
           {filteredFiles.length === 0 ? (

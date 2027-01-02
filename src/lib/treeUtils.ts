@@ -128,15 +128,174 @@ export function parseSearchQuery(raw: string): {
   return { text, extFilter, minBytes, maxBytes, glob };
 }
 
+export function hasActiveQuery(query: ReturnType<typeof parseSearchQuery>): boolean {
+  return Boolean(
+    query.text || query.extFilter || query.minBytes !== undefined || query.maxBytes !== undefined,
+  );
+}
+
+export interface SearchResultsState {
+  hasFiltering: boolean;
+  hasQuery: boolean;
+  matchedIds: Set<number>;
+  matchingFiles: FlatFileEntry[];
+  matchedBytes: number;
+  matchedCount: number;
+  extensions: ExtensionStat[];
+  categories: Array<{ category: FileCategory; size: number; count: number; percent: number }>;
+}
+
+/**
+ * Single O(N) post-order pass computing matching node IDs (files + ancestor dirs),
+ * matching file list, and filtered category/extension breakdowns in one sweep.
+ * Eliminates repeated recursive subtree scans when narrowing queries down to 0 matches.
+ */
+export function computeSearchResults(
+  root: DiskNode,
+  filter: ActiveFilter,
+  query: ReturnType<typeof parseSearchQuery>,
+): SearchResultsState {
+  const hasFilter = Boolean(filter.category || filter.ext);
+  const hasQuery = hasActiveQuery(query);
+  const hasFiltering = hasFilter || hasQuery;
+
+  const matchedIds = new Set<number>();
+  const matchingFiles: FlatFileEntry[] = [];
+  const extMap = new Map<string, { category: FileCategory; size: number; allocated: number; count: number }>();
+  const catMap = new Map<FileCategory, { size: number; count: number }>();
+  let matchedBytes = 0;
+  let matchedCount = 0;
+
+  if (!hasFiltering) {
+    return {
+      hasFiltering: false,
+      hasQuery: false,
+      matchedIds,
+      matchingFiles,
+      matchedBytes: 0,
+      matchedCount: 0,
+      extensions: [],
+      categories: [],
+    };
+  }
+
+  function fileMatches(node: DiskNode): boolean {
+    if (filter.category && node.category !== filter.category) return false;
+    if (filter.ext && (node.ext ?? '(no ext)') !== filter.ext) return false;
+    if (query.extFilter && (node.ext ?? '') !== query.extFilter) return false;
+    if (query.minBytes !== undefined && node.size < query.minBytes) return false;
+    if (query.maxBytes !== undefined && node.size > query.maxBytes) return false;
+    if (query.glob) return query.glob.test(node.name);
+    if (query.text) return node.name.toLowerCase().includes(query.text);
+    return true;
+  }
+
+  function walk(node: DiskNode, path: string): boolean {
+    if (!node.isDir) {
+      if (!fileMatches(node)) return false;
+      matchedIds.add(node.id);
+      matchedBytes += node.size;
+      matchedCount += 1;
+
+      const extKey = node.ext ?? '(no ext)';
+      const existing = extMap.get(extKey);
+      if (existing) {
+        existing.size += node.size;
+        existing.allocated += node.allocated;
+        existing.count += 1;
+      } else {
+        extMap.set(extKey, {
+          category: node.category,
+          size: node.size,
+          allocated: node.allocated,
+          count: 1,
+        });
+      }
+
+      const c = catMap.get(node.category);
+      if (c) {
+        c.size += node.size;
+        c.count += 1;
+      } else {
+        catMap.set(node.category, { size: node.size, count: 1 });
+      }
+
+      matchingFiles.push({
+        id: node.id,
+        name: node.name,
+        path,
+        size: node.size,
+        allocated: node.allocated,
+        modified: node.modified,
+        ext: extKey,
+        category: node.category,
+        isDir: false,
+      });
+      return true;
+    }
+
+    let anyChildMatched = false;
+    if (node.children) {
+      const sep = path.endsWith('\\') || path.endsWith('/') ? '' : '\\';
+      for (const child of node.children) {
+        if (walk(child, `${path}${sep}${child.name}`)) {
+          anyChildMatched = true;
+        }
+      }
+    }
+    if (anyChildMatched) {
+      matchedIds.add(node.id);
+    }
+    return anyChildMatched;
+  }
+
+  walk(root, root.name);
+  const total = Math.max(1, matchedBytes);
+
+  const extensions: ExtensionStat[] = Array.from(extMap.entries())
+    .map(([ext, v]) => ({
+      ext,
+      category: v.category,
+      size: v.size,
+      allocated: v.allocated,
+      count: v.count,
+      percent: (v.size / total) * 100,
+    }))
+    .sort((a, b) => b.size - a.size);
+
+  const categories = CATEGORY_ORDER.map((cat) => {
+    const v = catMap.get(cat);
+    return {
+      category: cat,
+      size: v?.size ?? 0,
+      count: v?.count ?? 0,
+      percent: ((v?.size ?? 0) / total) * 100,
+    };
+  })
+    .filter((c) => c.size > 0)
+    .sort((a, b) => b.size - a.size);
+
+  matchingFiles.sort((a, b) => b.size - a.size);
+
+  return {
+    hasFiltering: true,
+    hasQuery,
+    matchedIds,
+    matchingFiles,
+    matchedBytes,
+    matchedCount,
+    extensions,
+    categories,
+  };
+}
+
 export function nodeMatchesFilter(
   node: DiskNode,
   filter: ActiveFilter,
   query: ReturnType<typeof parseSearchQuery>,
 ): boolean {
   const hasFilter = Boolean(filter.category || filter.ext);
-  const hasQuery = Boolean(
-    query.text || query.extFilter || query.minBytes !== undefined || query.maxBytes !== undefined,
-  );
+  const hasQuery = hasActiveQuery(query);
   if (!hasFilter && !hasQuery) return true;
 
   if (!node.isDir) {

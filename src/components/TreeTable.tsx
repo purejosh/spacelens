@@ -7,14 +7,14 @@ import {
   Folder,
   FolderOpen,
 } from 'lucide-react';
-import type { ActiveFilter, DiskNode, SortDir, SortKey } from '../types/disk';
+import type { DiskNode, SortDir, SortKey } from '../types/disk';
 import {
   CATEGORY_META,
   formatBytes,
   formatCompactCount,
   formatRelativeDate,
 } from '../lib/categories';
-import { nodeMatchesFilter, parseSearchQuery, sortNodes, type TreeIndex } from '../lib/treeUtils';
+import { sortNodes, type TreeIndex } from '../lib/treeUtils';
 
 interface TreeTableProps {
   root: DiskNode;
@@ -22,8 +22,7 @@ interface TreeTableProps {
   selectedIds: Set<number>;
   primarySelectedId: number | null;
   hoveredId: number | null;
-  activeFilter: ActiveFilter;
-  searchText: string;
+  matchedIds: Set<number> | null;
   onSelect: (id: number, additive?: boolean) => void;
   onHover: (id: number | null) => void;
   onZoom: (node: DiskNode) => void;
@@ -48,8 +47,7 @@ export function TreeTable({
   selectedIds,
   primarySelectedId,
   hoveredId,
-  activeFilter,
-  searchText,
+  matchedIds,
   onSelect,
   onHover,
   onZoom,
@@ -90,16 +88,6 @@ export function TreeTable({
     }, 30);
     return () => window.clearTimeout(timer);
   }, [primarySelectedId]);
-
-  const parsedQuery = useMemo(() => parseSearchQuery(searchText), [searchText]);
-  const hasFiltering = Boolean(
-    activeFilter.category ||
-      activeFilter.ext ||
-      parsedQuery.text ||
-      parsedQuery.extFilter ||
-      parsedQuery.minBytes !== undefined ||
-      parsedQuery.maxBytes !== undefined,
-  );
 
   const rows = useMemo<FlatRow[]>(() => {
     const out: FlatRow[] = [];
@@ -231,7 +219,7 @@ export function TreeTable({
           const isSel = selectedIds.has(node.id);
           const isHov = node.id === hoveredId;
           const pct = Math.min(100, (node.size / row.parentSize) * 100);
-          const matched = !hasFiltering || nodeMatchesFilter(node, activeFilter, parsedQuery);
+          const matched = !matchedIds || matchedIds.has(node.id);
           const accentBar = node.isDir ? 'var(--accent)' : CATEGORY_META[node.category].cssVar;
 
           return (

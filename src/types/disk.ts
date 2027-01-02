@@ -12,7 +12,16 @@ export type FileCategory =
 
 export type ScanMode = 'mft' | 'fallback' | 'demo';
 
-export type ThemeMode = 'light' | 'dark' | 'cyberpunk';
+export type ThemeMode =
+  | 'light'
+  | 'dark'
+  | 'solarized-light'
+  | 'darcula'
+  | 'dracula'
+  | 'nord'
+  | 'catppuccin'
+  | 'onedark'
+  | 'cyberpunk';
 
 export type LayoutMode = 'split' | 'map' | 'tree';
 

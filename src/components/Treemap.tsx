@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
-  ActiveFilter,
   DiskNode,
   ThemeMode,
   TreemapRect,
@@ -13,7 +12,8 @@ import {
   getTilePalette,
 } from '../lib/categories';
 import { computeTreemapLayout } from '../lib/treemapLayout';
-import { nodeMatchesFilter, parseSearchQuery, type TreeIndex } from '../lib/treeUtils';
+import { isLightTheme } from '../lib/themes';
+import type { TreeIndex } from '../lib/treeUtils';
 
 interface TreemapProps {
   root: DiskNode;
@@ -23,8 +23,7 @@ interface TreemapProps {
   accentHex: string | null;
   selectedIds: Set<number>;
   hoveredId: number | null;
-  activeFilter: ActiveFilter;
-  searchText: string;
+  matchedIds: Set<number> | null;
   isScanning: boolean;
   zoomTrigger: number;
   onSelect: (id: number, additive?: boolean) => void;
@@ -67,8 +66,7 @@ export function Treemap({
   accentHex,
   selectedIds,
   hoveredId,
-  activeFilter,
-  searchText,
+  matchedIds,
   isScanning,
   zoomTrigger,
   onSelect,
@@ -94,16 +92,6 @@ export function Treemap({
     return () => ro.disconnect();
   }, []);
 
-  const parsedQuery = useMemo(() => parseSearchQuery(searchText), [searchText]);
-  const hasFiltering = Boolean(
-    activeFilter.category ||
-      activeFilter.ext ||
-      parsedQuery.text ||
-      parsedQuery.extFilter ||
-      parsedQuery.minBytes !== undefined ||
-      parsedQuery.maxBytes !== undefined,
-  );
-
   const rects = useMemo(() => {
     if (size.w < 40 || size.h < 40) return [];
     return computeTreemapLayout(root, size.w, size.h, {
@@ -113,16 +101,6 @@ export function Treemap({
       groupGap: 5,
     });
   }, [root, size.w, size.h]);
-
-  // Precompute match status for instant dimming when filtering/searching
-  const matchMap = useMemo(() => {
-    if (!hasFiltering) return null;
-    const m = new Map<number, boolean>();
-    for (const r of rects) {
-      m.set(r.node.id, nodeMatchesFilter(r.node, activeFilter, parsedQuery));
-    }
-    return m;
-  }, [rects, hasFiltering, activeFilter, parsedQuery]);
 
   // Paint crisp HiDPI rounded glass cushion treemap
   useEffect(() => {
@@ -141,7 +119,7 @@ export function Treemap({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, size.w, size.h);
 
-    const isLight = theme === 'light';
+    const isLight = isLightTheme(theme);
     const isCyber = theme === 'cyberpunk';
     const groupBg = isCyber
       ? 'rgba(13, 24, 38, 0.62)'
@@ -170,7 +148,7 @@ export function Treemap({
 
     // Draw group containers first (by depth), then leaf tiles
     for (const r of rects) {
-      const matched = matchMap ? (matchMap.get(r.node.id) ?? false) : true;
+      const matched = matchedIds ? matchedIds.has(r.node.id) : true;
       const isHovered = r.node.id === hoveredId;
       const isSelected = selectedIds.has(r.node.id);
 
@@ -317,7 +295,7 @@ export function Treemap({
 
       ctx.restore();
     }
-  }, [rects, size.w, size.h, theme, accentHex, hoveredId, selectedIds, matchMap]);
+  }, [rects, size.w, size.h, theme, accentHex, hoveredId, selectedIds, matchedIds]);
 
   function hitTest(clientX: number, clientY: number): TreemapRect | null {
     const canvas = canvasRef.current;

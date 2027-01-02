@@ -1,4 +1,5 @@
 import type { FileCategory, ThemeMode } from '../types/disk';
+import { isLightTheme } from './themes';
 
 export interface CategoryMeta {
   id: FileCategory;
@@ -145,9 +146,7 @@ const EXT_TO_CATEGORY: Record<string, FileCategory> = {
   // AI & Models
   safetensors: 'model', gguf: 'model', ggml: 'model', ckpt: 'model', pt: 'model',
   pth: 'model', onnx: 'model', lora: 'model', vae: 'model', mlx: 'model', tflite: 'model',
-  pb: 'model', h5: 'model', hdf5: 'model', pkl: 'model', pickle: 'model', joblib: 'model',
-  npy: 'model', npz: 'model', tensor: 'model', trt: 'model', mlmodel: 'model',
-  msgpack: 'model',
+  joblib: 'model', tensor: 'model', trt: 'model', mlmodel: 'model',
   // Apps, Games & Executables
   exe: 'app', msi: 'app', msix: 'app', appx: 'app', appxbundle: 'app', msixbundle: 'app',
   jar: 'app', apk: 'app', aab: 'app', ipa: 'app', dmg: 'app', appimage: 'app', deb: 'app',
@@ -206,19 +205,19 @@ export function getTilePalette(
   seed: number,
 ): { top: string; bottom: string; border: string; text: string; subtext: string } {
   const meta = CATEGORY_META[category];
-  const base =
-    theme === 'light' ? meta.light : theme === 'cyberpunk' ? meta.cyberpunk : meta.dark;
+  const isLight = isLightTheme(theme);
+  const base = isLight ? meta.light : theme === 'cyberpunk' ? meta.cyberpunk : meta.dark;
 
   // Gentle deterministic variation so sibling tiles feel organic rather than flat blocks
   const jitter = ((seed * 2654435761) >>> 0) % 100;
   const hShift = ((jitter % 11) - 5) * 1.1;
-  const lShift = ((Math.floor(jitter / 11) % 7) - 3) * (theme === 'light' ? 1.8 : 1.7);
+  const lShift = ((Math.floor(jitter / 11) % 7) - 3) * (isLight ? 1.8 : 1.7);
 
   const h = (base.h + hShift + 360) % 360;
   const s = Math.max(10, Math.min(98, base.s + ((jitter % 5) - 2) * 2));
   const l = Math.max(24, Math.min(78, base.l + lShift));
 
-  if (theme === 'light') {
+  if (isLight) {
     return {
       top: `hsl(${h.toFixed(1)}, ${s}%, ${Math.min(86, l + 8)}%)`,
       bottom: `hsl(${h.toFixed(1)}, ${Math.min(80, s + 4)}%, ${Math.max(40, l - 4)}%)`,

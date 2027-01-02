@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Check, HardDrive, Info, LayoutGrid, Loader2, Unplug, Usb, X, Zap } from 'lucide-react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Info, LayoutGrid, Loader2, Unplug, Zap } from 'lucide-react';
 import type {
   ActiveFilter,
   ArchiveProgress,
@@ -47,10 +47,13 @@ import {
   type AppPlatform,
 } from './lib/backend';
 import { applyAccentPalette } from './lib/accentColor';
+import { isValidTheme } from './lib/themes';
 import {
   buildTreeIndex,
+  computeSearchResults,
   computeSubtreeStats,
   getBreadcrumbs,
+  parseSearchQuery,
   pruneNodesByIds,
 } from './lib/treeUtils';
 import { formatBytes, formatCount } from './lib/categories';
@@ -66,6 +69,8 @@ import { ArchiveSettingsModal } from './components/ArchiveSettingsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TransfersModal } from './components/TransfersModal';
 import { RestoreConflictDialog } from './components/RestoreConflictDialog';
+import { NotificationStack, type AppNotification } from './components/NotificationStack';
+import { SearchOverlay } from './components/SearchOverlay';
 import {
   AboutDialog,
   DeleteConfirmDialog,
@@ -75,7 +80,7 @@ import {
 function getInitialTheme(): ThemeMode {
   try {
     const saved = localStorage.getItem('spacelens-theme');
-    if (saved === 'light' || saved === 'dark' || saved === 'cyberpunk') return saved;
+    if (isValidTheme(saved)) return saved;
   } catch {
     // ignore storage errors
   }
@@ -159,8 +164,6 @@ export function App() {
   const [isScanning, setIsScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [disconnectedDrive, setDisconnectedDrive] = useState<DisconnectedDriveState | null>(null);
-  const [driveToast, setDriveToast] = useState<DriveInfo | null>(null);
-  const [driveToastPaused, setDriveToastPaused] = useState(false);
   const [drivePickerSignal, setDrivePickerSignal] = useState(0);
 
   const [zoomId, setZoomId] = useState<number | null>(null);
@@ -173,6 +176,8 @@ export function App() {
   const [hoveredId, setHoveredId] = useState<number | null>(null);
   const [activeFilter, setActiveFilter] = useState<ActiveFilter>({});
   const [searchText, setSearchText] = useState('');
+  const deferredSearchText = useDeferredValue(searchText);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [railTab, setRailTab] = useState<RailTab>('types');
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('split');
   const [splitRatio, setSplitRatio] = useState(0.58);
@@ -198,12 +203,10 @@ export function App() {
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
   const [deleteErrors, setDeleteErrors] = useState<DeleteErrorReport | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
 
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const primaryColRef = useRef<HTMLDivElement | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
-  const driveToastTimerRef = useRef<number | null>(null);
+  const notifSeqRef = useRef(0);
   const scanAbortRef = useRef<AbortController | null>(null);
   const preScanResultRef = useRef<ScanResult | null>(null);
   const scanResultRef = useRef<ScanResult | null>(null);
@@ -258,23 +261,45 @@ export function App() {
     };
   }, []);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 8000);
+  const dismissNotification = useCallback((id: string) => {
+    setNotifications((prev) => prev.filter((n) => n.id !== id));
   }, []);
 
-  // Auto-dismiss the bottom-right "New drive detected" toast after 8 seconds (paused while hovering).
-  useEffect(() => {
-    if (!driveToast || driveToastPaused) return;
-    driveToastTimerRef.current = window.setTimeout(() => setDriveToast(null), 8000);
-    return () => {
-      if (driveToastTimerRef.current) {
-        window.clearTimeout(driveToastTimerRef.current);
-        driveToastTimerRef.current = null;
-      }
-    };
-  }, [driveToast, driveToastPaused]);
+  const pushNotification = useCallback(
+    (notif: Omit<AppNotification, 'revision' | 'durationMs'> & { durationMs?: number }) => {
+      const durationMs = notif.durationMs ?? 8000;
+      setNotifications((prev) => {
+        const idx = prev.findIndex((n) => n.id === notif.id);
+        if (idx >= 0) {
+          // Update existing notification in place (no remount, no animation flash, timeout extended).
+          const next = [...prev];
+          next[idx] = {
+            ...next[idx],
+            ...notif,
+            durationMs,
+            revision: next[idx].revision + 1,
+          };
+          return next;
+        }
+        return [...prev, { ...notif, durationMs, revision: 1 }];
+      });
+    },
+    [],
+  );
+
+  const showToast = useCallback(
+    (msg: string) => {
+      notifSeqRef.current += 1;
+      pushNotification({
+        id: `status-${notifSeqRef.current}`,
+        kind: 'info',
+        title: msg,
+        icon: 'check',
+        durationMs: 6500,
+      });
+    },
+    [pushNotification],
+  );
 
   // Apply theme to document root & persist (SpaceLens key, no alias).
   useEffect(() => {
@@ -323,10 +348,17 @@ export function App() {
         // ignore if unsupported
       });
       if (notify && changed) {
-        showToast(`UI scale: ${clamped}% · Ctrl+0 to reset, Ctrl+-/+ to resize`);
+        pushNotification({
+          id: 'ui-zoom',
+          kind: 'info',
+          title: `UI scale: ${clamped}%`,
+          message: 'Ctrl + 0 to reset',
+          icon: 'zoom',
+          durationMs: 5000,
+        });
       }
     },
-    [showToast],
+    [pushNotification],
   );
 
   // Read OS platform and Windows user accent color once at startup, asynchronously (non-blocking, no watcher).
@@ -484,8 +516,25 @@ export function App() {
 
           if (added.length > 0) {
             const newest = added[added.length - 1];
-            setDriveToastPaused(false);
-            setDriveToast(newest);
+            const idPart = newest.id.length === 1 ? `${newest.id}:` : newest.path;
+            const sizePart = newest.totalBytes > 0 ? ` · ${formatBytes(newest.totalBytes)}` : '';
+            const fsPart = newest.fsType && newest.fsType !== 'POSIX' ? ` · ${newest.fsType}` : '';
+            pushNotification({
+              id: `drive-${driveIdentityKey(newest)}`,
+              kind: 'drive',
+              title: 'New drive detected',
+              message: `${newest.label} (${idPart})${sizePart}${fsPart}`,
+              icon: newest.isRemovable ? 'usb' : 'hdd',
+              durationMs: 8000,
+              action: {
+                id: 'drive-toast-scan-btn',
+                label: 'Scan',
+                onClick: () => {
+                  setActiveView('explorer');
+                  void executeScan(newest);
+                },
+              },
+            });
           }
 
           // If on the Archived tab, re-check target health when drives arrive or leave.
@@ -518,7 +567,7 @@ export function App() {
       drivesRefreshInFlightRef.current = false;
       drivesRefreshQueuedRef.current = false;
     }
-  }, [handleRefreshArchiveHealth]);
+  }, [executeScan, handleRefreshArchiveHealth, pushNotification]);
 
   // Launch freeze fix: allow UI init + first paint to complete BEFORE fetching drives, archive state, or scanning.
   useEffect(() => {
@@ -573,6 +622,29 @@ export function App() {
     if (!zoomNode) return { extensions: [], categories: [], topFiles: [] };
     return computeSubtreeStats(zoomNode);
   }, [zoomNode]);
+
+  const parsedSearchQuery = useMemo(
+    () => parseSearchQuery(deferredSearchText),
+    [deferredSearchText],
+  );
+
+  const searchState = useMemo(() => {
+    if (!zoomNode) {
+      return {
+        hasFiltering: false,
+        hasQuery: false,
+        matchedIds: new Set<number>(),
+        matchingFiles: [] as FlatFileEntry[],
+        matchedBytes: 0,
+        matchedCount: 0,
+        extensions: [],
+        categories: [],
+      };
+    }
+    return computeSearchResults(zoomNode, activeFilter, parsedSearchQuery);
+  }, [zoomNode, activeFilter, parsedSearchQuery]);
+
+  const matchedIdsOrNull = searchState.hasFiltering ? searchState.matchedIds : null;
 
   const handleSelectNode = useCallback((id: number, additive = false) => {
     setPrimarySelectedId(id);
@@ -1212,25 +1284,27 @@ export function App() {
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
+        if (activeView === 'explorer') setSearchOpen(true);
         return;
       }
 
       if (e.key === '/' && !isInput) {
         e.preventDefault();
-        searchInputRef.current?.focus();
+        if (activeView === 'explorer') setSearchOpen(true);
         return;
       }
 
       if (e.key === 'Escape') {
+        if (searchOpen) {
+          setSearchOpen(false);
+          return;
+        }
         if (contextMenu) {
           setContextMenu(null);
           return;
         }
         if (searchText) {
           setSearchText('');
-          searchInputRef.current?.blur();
           return;
         }
         if (activeFilter.category || activeFilter.ext) {
@@ -1260,6 +1334,7 @@ export function App() {
   }, [
     aboutOpen,
     activeFilter,
+    activeView,
     applyUiScale,
     archiveSettingsOpen,
     closePromptOpen,
@@ -1272,6 +1347,7 @@ export function App() {
     pendingDelete,
     requestDeleteSelection,
     restoreConflict,
+    searchOpen,
     searchText,
     settingsOpen,
     transfersOpen,
@@ -1440,7 +1516,7 @@ export function App() {
         canGoForward={forwardStack.length > 0}
         canGoUp={canGoUp}
         searchText={searchText}
-        searchInputRef={searchInputRef}
+        hasActiveFilter={Boolean(activeFilter.category || activeFilter.ext)}
         theme={theme}
         copy={copy}
         onViewChange={handleViewChange}
@@ -1455,7 +1531,11 @@ export function App() {
         onGoForward={handleGoForward}
         onGoUp={handleGoUp}
         onNavigateBreadcrumb={navigateToFolder}
-        onSearchChange={handleSearchChange}
+        onOpenSearch={() => setSearchOpen(true)}
+        onClearSearch={() => {
+          setSearchText('');
+          setActiveFilter({});
+        }}
         onRequestClose={handleRequestClose}
       />
 
@@ -1571,8 +1651,7 @@ export function App() {
                       accentHex={systemAccent}
                       selectedIds={selectedIds}
                       hoveredId={hoveredId}
-                      activeFilter={activeFilter}
-                      searchText={searchText}
+                      matchedIds={matchedIdsOrNull}
                       isScanning={isScanning}
                       zoomTrigger={zoomTrigger}
                       onSelect={handleSelectNode}
@@ -1615,8 +1694,7 @@ export function App() {
                     selectedIds={selectedIds}
                     primarySelectedId={primarySelectedId}
                     hoveredId={hoveredId}
-                    activeFilter={activeFilter}
-                    searchText={searchText}
+                    matchedIds={matchedIdsOrNull}
                     onSelect={handleSelectNode}
                     onHover={setHoveredId}
                     onZoom={(node) => navigateToFolder(node.id)}
@@ -1629,10 +1707,14 @@ export function App() {
             <InspectorRail
               tab={railTab}
               onTabChange={setRailTab}
-              categories={subtreeStats.categories}
-              extensions={subtreeStats.extensions}
-              files={subtreeStats.topFiles}
+              categories={searchState.hasQuery ? searchState.categories : subtreeStats.categories}
+              extensions={searchState.hasQuery ? searchState.extensions : subtreeStats.extensions}
+              files={searchState.hasFiltering ? searchState.matchingFiles : subtreeStats.topFiles}
+              matchedCount={
+                searchState.hasFiltering ? searchState.matchedCount : subtreeStats.topFiles.length
+              }
               activeFilter={activeFilter}
+              isQueryActive={searchState.hasQuery}
               searchText={searchText}
               selectedId={primarySelectedId}
               onToggleCategory={handleToggleCategory}
@@ -1935,53 +2017,28 @@ export function App() {
         <AboutDialog theme={theme} platform={platform} onClose={() => setAboutOpen(false)} />
       )}
 
-      {toast && (
-        <div className="toast" role="status" aria-live="polite">
-          <Check size={13} style={{ color: 'var(--badge-mft-text)' }} />
-          <span>{toast}</span>
-        </div>
-      )}
+      <SearchOverlay
+        open={searchOpen}
+        searchText={searchText}
+        activeFilter={activeFilter}
+        matchingFiles={searchState.matchingFiles}
+        matchedCount={searchState.matchedCount}
+        matchedBytes={searchState.matchedBytes}
+        hasQuery={searchState.hasQuery}
+        noResultsText={copy.noSearchResults}
+        onSearchChange={setSearchText}
+        onClearCategory={() => setActiveFilter((prev) => ({ ...prev, category: undefined }))}
+        onClearExt={() => setActiveFilter((prev) => ({ ...prev, ext: undefined }))}
+        onClearAll={() => {
+          setSearchText('');
+          setActiveFilter({});
+        }}
+        onSelectFile={handleSelectFileResult}
+        onViewAllResults={() => setRailTab('files')}
+        onClose={() => setSearchOpen(false)}
+      />
 
-      {driveToast && (
-        <div
-          className="drive-toast glass-panel"
-          role="status"
-          aria-live="polite"
-          onMouseEnter={() => setDriveToastPaused(true)}
-          onMouseLeave={() => setDriveToastPaused(false)}
-        >
-          <div className="drive-toast-icon">
-            {driveToast.isRemovable ? <Usb size={15} /> : <HardDrive size={15} />}
-          </div>
-          <div className="drive-toast-body">
-            <div className="drive-toast-title">{copy.newDriveTitle}</div>
-            <div className="drive-toast-meta">
-              {driveToast.label} ({driveToast.id.length === 1 ? `${driveToast.id}:` : driveToast.path})
-              {driveToast.totalBytes > 0 ? ` · ${formatBytes(driveToast.totalBytes)}` : ''}
-              {driveToast.fsType && driveToast.fsType !== 'POSIX' ? ` · ${driveToast.fsType}` : ''}
-            </div>
-          </div>
-          <button
-            id="drive-toast-scan-btn"
-            className="drive-toast-scan-btn"
-            onClick={() => {
-              const target = driveToast;
-              setDriveToast(null);
-              setActiveView('explorer');
-              void executeScan(target);
-            }}
-          >
-            Scan
-          </button>
-          <button
-            className="drive-toast-close"
-            onClick={() => setDriveToast(null)}
-            aria-label="Dismiss new drive notification"
-          >
-            <X size={13} />
-          </button>
-        </div>
-      )}
+      <NotificationStack items={notifications} onDismiss={dismissNotification} />
     </div>
   );
 }

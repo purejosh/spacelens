@@ -2582,30 +2582,53 @@ mod tests {
         fs::create_dir_all(&src_dir).unwrap();
         let data_a = make_pattern_bytes(2 * 1024 * 1024);
         let data_b = make_pattern_bytes(2 * 1024 * 1024 + 55);
-        fs::write(src_dir.join("a.bin"), &data_a).unwrap();
-        fs::write(src_dir.join("b.bin"), &data_b).unwrap();
+        let src_a = src_dir.join("a.bin");
+        let src_b = src_dir.join("b.bin");
+        fs::write(&src_a, &data_a).unwrap();
+        fs::write(&src_b, &data_b).unwrap();
+        let mtime_a = file_mtime_ms(&fs::metadata(&src_a).unwrap());
+        let src_mtime = file_mtime_ms(&fs::metadata(&src_dir).unwrap());
+        let total_size = (data_a.len() + data_b.len()) as u64;
 
         let tgt = add_target(&db, "NAS", &root.to_string_lossy()).unwrap();
-        let cancel = AtomicBool::new(false);
-        let pause = AtomicBool::new(false);
-        let err = archive_item_resumable(
-            &db,
-            &src_dir.to_string_lossy(),
-            &tgt.id,
-            &cancel,
-            &pause,
-            |p| {
-                if p.files_copied >= 1 {
-                    pause.store(true, Ordering::Relaxed);
-                }
-            },
+        let rel = format!(
+            "{ARCHIVE_NAMESPACE_DIR}/{}",
+            mirror_relative_path(&src_dir.to_string_lossy()).unwrap()
+        );
+        let dest = join_target_path(&root.to_string_lossy(), &rel);
+        let part_dir = part_sibling(&dest);
+        fs::create_dir_all(&part_dir).unwrap();
+        fs::write(part_dir.join("a.bin"), &data_a).unwrap();
+
+        // Stage an interrupted folder transfer deterministically (avoids racing the 120ms emit throttle).
+        let item_id = "arc_resume_folder_test";
+        let conn = open_db(&db).unwrap();
+        conn.execute(
+            "INSERT INTO archived_items
+             (id, source_path, target_root_id, target_relative_path, item_type, size_bytes, file_count, archived_at, status)
+             VALUES (?1, ?2, ?3, ?4, 'folder', ?5, 2, 1000, 'interrupted')",
+            params![item_id, src_dir.to_string_lossy().as_ref(), tgt.id, rel, total_size as i64],
         )
-        .unwrap_err();
-        assert_eq!(err, "Archive paused");
+        .unwrap();
+        conn.execute(
+            "INSERT INTO transfer_checkpoints
+             (item_id, source_size, source_mtime_ms, bytes_copied, files_copied, tail_sha256, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 1, NULL, 1000)",
+            params![item_id, total_size as i64, src_mtime as i64, data_a.len() as i64],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO transfer_files (item_id, rel_path, size_bytes, mtime_ms, completed)
+             VALUES (?1, 'a.bin', ?2, ?3, 1)",
+            params![item_id, data_a.len() as i64, mtime_a as i64],
+        )
+        .unwrap();
+        drop(conn);
 
         let paused = list_archived_items(&db).unwrap().pop().unwrap();
         assert_eq!(paused.status, ArchiveStatus::Interrupted);
 
+        let cancel = AtomicBool::new(false);
         let pause2 = AtomicBool::new(false);
         let mut max_resumed = 0u64;
         let done = resume_archive_item(&db, &paused.id, &cancel, &pause2, |p| {
@@ -2613,7 +2636,7 @@ mod tests {
         })
         .unwrap();
 
-        assert!(max_resumed >= 2 * 1024 * 1024, "should skip already-completed file");
+        assert!(max_resumed >= data_a.len() as u64, "should skip already-completed file");
         assert_eq!(done.status, ArchiveStatus::Healthy);
         assert!(!src_dir.exists());
         assert_eq!(fs::read(Path::new(&done.target_full_path).join("a.bin")).unwrap(), data_a);
