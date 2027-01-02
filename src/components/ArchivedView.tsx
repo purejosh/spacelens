@@ -15,7 +15,13 @@ import {
   Unlink2,
   X,
 } from 'lucide-react';
-import type { ArchiveProgress, ArchiveStatus, ArchiveTarget, ArchivedItem } from '../types/disk';
+import type {
+  ArchiveProgress,
+  ArchiveStatus,
+  ArchiveTarget,
+  ArchivedItem,
+  PausedRestore,
+} from '../types/disk';
 import { formatBytes, formatRelativeDate } from '../lib/categories';
 import type { ThemeCopy } from '../lib/themeCopy';
 
@@ -24,10 +30,16 @@ function isUncPath(path: string): boolean {
   return p.startsWith('\\\\') || p.startsWith('//');
 }
 
+function smoothPct(copied: number, total: number, max = 100): number {
+  if (total <= 0) return 0;
+  return Math.max(0, Math.min(max, (copied / total) * 100));
+}
+
 interface ArchivedViewProps {
   items: ArchivedItem[];
   targets: ArchiveTarget[];
   activeTransfers: Record<string, ArchiveProgress>;
+  pausedRestores: Record<string, PausedRestore>;
   isRefreshing: boolean;
   copy: ThemeCopy;
   onRefreshHealth: () => void;
@@ -38,6 +50,8 @@ interface ArchivedViewProps {
   onPauseTransfer: (item: ArchivedItem) => void;
   onResumeTransfer: (item: ArchivedItem) => void;
   onDiscardInterrupted: (item: ArchivedItem) => void;
+  onResumePausedRestore: (paused: PausedRestore) => void;
+  onDiscardPausedRestore: (paused: PausedRestore) => void;
   onCancelTransfer: (item: ArchivedItem) => void;
   onBreakAssociation: (item: ArchivedItem) => void;
   onCopyPath: (path: string) => void;
@@ -62,6 +76,7 @@ export function ArchivedView({
   items,
   targets,
   activeTransfers,
+  pausedRestores,
   isRefreshing,
   copy,
   onRefreshHealth,
@@ -72,6 +87,8 @@ export function ArchivedView({
   onPauseTransfer,
   onResumeTransfer,
   onDiscardInterrupted,
+  onResumePausedRestore,
+  onDiscardPausedRestore,
   onCancelTransfer,
   onBreakAssociation,
   onCopyPath,
@@ -108,30 +125,44 @@ export function ArchivedView({
   }
 
   function renderRow(item: ArchivedItem) {
-    const meta = statusMeta(item.status, copy);
-    const prog = item.status === 'in_progress' ? getItemProgress(item) : undefined;
-    const isTransferring = item.status === 'in_progress';
-    const isInterrupted = item.status === 'interrupted';
-    const pct =
+    const prog = getItemProgress(item);
+    const pausedRestore = !prog ? pausedRestores[item.id] : undefined;
+    const isRestoring = prog?.op === 'restore';
+    const isTransferring = item.status === 'in_progress' || Boolean(prog);
+    const isInterrupted = !isTransferring && item.status === 'interrupted';
+    const isPausedRestore = !isTransferring && Boolean(pausedRestore);
+    const meta = isRestoring
+      ? { label: 'Restoring', className: 'status-pill progress' }
+      : isPausedRestore
+        ? { label: 'Restore paused', className: 'status-pill interrupted' }
+        : statusMeta(item.status, copy);
+
+    const rawPct =
       prog && prog.totalBytes > 0
-        ? Math.min(100, Math.round((prog.bytesCopied / prog.totalBytes) * 100))
-        : isInterrupted && item.bytesCopied && item.sizeBytes > 0
-          ? Math.min(99, Math.round((item.bytesCopied / item.sizeBytes) * 100))
-          : 0;
+        ? smoothPct(prog.bytesCopied, prog.totalBytes, 100)
+        : isPausedRestore && pausedRestore
+          ? smoothPct(pausedRestore.bytesCopied, pausedRestore.totalBytes, 99.9)
+          : isInterrupted && item.bytesCopied && item.sizeBytes > 0
+            ? smoothPct(item.bytesCopied, item.sizeBytes, 99.9)
+            : 0;
+    const pct = Math.round(rawPct);
+
     const basename = item.sourcePath.split(/[\\/]/).filter(Boolean).pop() ?? item.sourcePath;
     const offlineTip =
       item.status === 'offline_root' && isUncPath(item.targetRootPath)
         ? 'Share unreachable — if it requires a password, save its credentials in Windows Credential Manager.'
         : undefined;
-    const rowTitle =
-      isInterrupted && item.bytesCopied && item.sizeBytes > 0
+    const rowTitle = isPausedRestore && pausedRestore
+      ? `${pct}% restored (${formatBytes(pausedRestore.bytesCopied)} / ${formatBytes(pausedRestore.totalBytes)}) — click ${copy.resume} to continue`
+      : isInterrupted && item.bytesCopied && item.sizeBytes > 0
         ? `${pct}% transferred (${formatBytes(item.bytesCopied)} / ${formatBytes(item.sizeBytes)}) — click ${copy.resume} to continue`
         : offlineTip;
     const isStopping = Boolean(prog?.stopping);
+    const barDirectionClass = isRestoring || isPausedRestore ? 'restore' : '';
     return (
       <div
         key={item.id}
-        className={`archive-row ${isTransferring || isInterrupted ? 'transferring' : ''}`}
+        className={`archive-row ${isTransferring || isInterrupted || isPausedRestore ? 'transferring' : ''}`}
         role="row"
         onContextMenu={(e) => {
           e.preventDefault();
@@ -173,10 +204,49 @@ export function ArchivedView({
               </button>
               <button
                 type="button"
+                className="archive-resume-inline"
+                disabled={isStopping}
+                title="Pause transfer and keep partial files for later resume"
+                onClick={() => onPauseTransfer(item)}
+              >
+                <Pause size={9.5} style={{ marginRight: 2, verticalAlign: '-0.5px' }} />
+                {copy.pause}
+              </button>
+              <button
+                type="button"
                 className="scan-cancel-inline"
                 disabled={isStopping}
                 title="Cancel transfer and clean up partial files"
                 onClick={() => onCancelTransfer(item)}
+              >
+                <X size={10} style={{ marginRight: 2, verticalAlign: '-1px' }} />
+                {copy.cancel}
+              </button>
+            </>
+          ) : isPausedRestore && pausedRestore ? (
+            <>
+              <button
+                type="button"
+                className={`${meta.className} clickable`}
+                title={rowTitle ?? 'Open transfers modal'}
+                onClick={onOpenTransfers}
+              >
+                {meta.label}
+              </button>
+              <button
+                type="button"
+                className="archive-resume-inline"
+                title={rowTitle ?? 'Resume restore from verified offset'}
+                onClick={() => onResumePausedRestore(pausedRestore)}
+              >
+                <Play size={9.5} style={{ marginRight: 2, verticalAlign: '-0.5px' }} />
+                {copy.resume}
+              </button>
+              <button
+                type="button"
+                className="scan-cancel-inline"
+                title="Discard partial local restore files (keeps archive copy safe)"
+                onClick={() => onDiscardPausedRestore(pausedRestore)}
               >
                 <X size={10} style={{ marginRight: 2, verticalAlign: '-1px' }} />
                 {copy.cancel}
@@ -208,10 +278,10 @@ export function ArchivedView({
             </span>
           )}
         </div>
-        {(isTransferring || (isInterrupted && pct > 0)) && (
+        {(isTransferring || ((isInterrupted || isPausedRestore) && rawPct > 0)) && (
           <div
-            className={`archive-row-progress ${isInterrupted ? 'interrupted' : ''}`}
-            style={{ width: `${pct}%` }}
+            className={`archive-row-progress ${barDirectionClass} ${isInterrupted || isPausedRestore ? 'interrupted' : ''}`}
+            style={{ width: `${rawPct.toFixed(2)}%` }}
             aria-hidden="true"
           />
         )}
@@ -317,7 +387,11 @@ export function ArchivedView({
         </div>
       )}
 
-      {menu && (
+      {menu && (() => {
+        const menuProg = getItemProgress(menu.item);
+        const menuPausedRestore = !menuProg ? pausedRestores[menu.item.id] : undefined;
+        const menuBusy = menu.item.status === 'in_progress' || Boolean(menuProg);
+        return (
         <div
           ref={menuRef}
           className="context-menu"
@@ -334,8 +408,9 @@ export function ArchivedView({
             disabled={
               menu.item.status === 'offline_root' ||
               menu.item.status === 'missing' ||
-              menu.item.status === 'in_progress' ||
-              menu.item.status === 'interrupted'
+              menu.item.status === 'interrupted' ||
+              menuBusy ||
+              Boolean(menuPausedRestore)
             }
             onClick={() => {
               const target = menu.item;
@@ -347,7 +422,7 @@ export function ArchivedView({
             {copy.restore}
           </button>
 
-          {menu.item.status === 'healthy' && (
+          {menu.item.status === 'healthy' && !menuBusy && !menuPausedRestore && (
             <button
               id="archive-menu-delete"
               className="menu-item danger"
@@ -363,7 +438,7 @@ export function ArchivedView({
             </button>
           )}
 
-          {menu.item.status === 'in_progress' && (
+          {menuBusy && (
             <>
               <button
                 id="archive-menu-pause"
@@ -376,7 +451,7 @@ export function ArchivedView({
                 }}
               >
                 <Pause size={14} />
-                {copy.pause} Transfer
+                {copy.pause} {menuProg?.op === 'restore' ? 'Restore' : 'Transfer'}
               </button>
               <button
                 id="archive-menu-cancel"
@@ -389,12 +464,41 @@ export function ArchivedView({
                 }}
               >
                 <X size={14} />
-                {copy.cancel} Transfer
+                {copy.cancel} {menuProg?.op === 'restore' ? 'Restore' : 'Transfer'}
               </button>
             </>
           )}
 
-          {menu.item.status === 'interrupted' && (
+          {!menuBusy && menuPausedRestore && (
+            <>
+              <button
+                id="archive-menu-resume-restore"
+                className="menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setMenu(null);
+                  onResumePausedRestore(menuPausedRestore);
+                }}
+              >
+                <Play size={14} />
+                {copy.resume} Restore
+              </button>
+              <button
+                id="archive-menu-discard-restore"
+                className="menu-item danger"
+                role="menuitem"
+                onClick={() => {
+                  setMenu(null);
+                  onDiscardPausedRestore(menuPausedRestore);
+                }}
+              >
+                <Trash2 size={14} />
+                Cancel &amp; Clean Up
+              </button>
+            </>
+          )}
+
+          {!menuBusy && menu.item.status === 'interrupted' && (
             <>
               <button
                 id="archive-menu-resume"
@@ -465,7 +569,8 @@ export function ArchivedView({
             Copy Target Path
           </button>
         </div>
-      )}
+        );
+      })()}
     </section>
   );
 }

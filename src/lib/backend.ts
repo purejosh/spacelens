@@ -411,6 +411,19 @@ export async function pauseArchiveTransfer(key: string): Promise<boolean> {
   return false;
 }
 
+export async function discardRestorePartial(
+  itemId: string,
+  customDestDir?: string,
+): Promise<void> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke<void>('discard_restore_partial', {
+      itemId,
+      customDestDir: customDestDir ?? null,
+    });
+  }
+}
+
 export async function resumeArchiveItem(
   itemId: string,
   onProgress?: (p: ArchiveProgress) => void,

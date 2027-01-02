@@ -325,12 +325,13 @@ async fn restore_item(
     let item_id_worker = item_id.clone();
 
     let result = tauri::async_runtime::spawn_blocking(move || {
-        archive::restore_item(
+        archive::restore_item_resumable(
             &db,
             &item_id_worker,
             conflict_mode,
             custom_dest_dir.as_deref(),
             &ctrl_worker.cancel,
+            &ctrl_worker.pause,
             |progress: ArchiveProgress| {
                 let _ = app.emit("archive-progress", &progress);
             },
@@ -346,6 +347,20 @@ async fn restore_item(
     }
 
     result
+}
+
+#[tauri::command]
+async fn discard_restore_partial(
+    state: State<'_, ArchiveState>,
+    item_id: String,
+    custom_dest_dir: Option<String>,
+) -> Result<(), String> {
+    let db = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        archive::discard_restore_partial(&db, &item_id, custom_dest_dir.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -579,6 +594,7 @@ pub fn run() {
             cancel_archive_transfer,
             pause_archive_transfer,
             discard_interrupted_archive,
+            discard_restore_partial,
             break_archive_association,
             finalize_deleted_archive,
             reveal_in_explorer,

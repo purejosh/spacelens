@@ -2953,8 +2953,15 @@ button {
   height: 2.5px;
   border-radius: 0 2px 2px 0;
   background: var(--accent);
-  transition: width 180ms ease;
+  transition: width 160ms linear;
   pointer-events: none;
+}
+
+.archive-row-progress.restore {
+  left: auto;
+  right: 0;
+  border-radius: 2px 0 0 2px;
+  background: var(--badge-mft-text);
 }
 
 .target-offline-hint {
@@ -3076,7 +3083,12 @@ button {
   height: 100%;
   border-radius: 999px;
   background: var(--accent);
-  transition: width 180ms ease;
+  transition: width 160ms linear;
+}
+
+.transfer-bar-fill.restore {
+  margin-left: auto;
+  background: var(--badge-mft-text);
 }
 
 .transfer-card-meta {
@@ -3156,6 +3168,10 @@ button {
   box-shadow: 0 0 8px rgba(44, 224, 240, 0.65);
 }
 
+[data-theme='cyberpunk'] .archive-row-progress.restore {
+  background: linear-gradient(270deg, #2ce0f0, #ffe600);
+}
+
 [data-theme='cyberpunk'] .archive-row-progress.interrupted {
   background: #ff9d00;
   box-shadow: 0 0 8px rgba(255, 157, 0, 0.55);
@@ -3182,6 +3198,10 @@ button {
   border-radius: 1px;
   background: linear-gradient(90deg, #2ce0f0, #ffe600);
   box-shadow: 0 0 10px rgba(44, 224, 240, 0.55);
+}
+
+[data-theme='cyberpunk'] .transfer-bar-fill.restore {
+  background: linear-gradient(270deg, #2ce0f0, #ffe600);
 }
 
 /* ===========================
@@ -3471,6 +3491,11 @@ button {
   font-weight: 500;
   max-width: 180px;
   transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.search-trigger-btn.idle {
+  min-width: 82px;
+  justify-content: flex-start;
 }
 
 .search-trigger-btn:hover {

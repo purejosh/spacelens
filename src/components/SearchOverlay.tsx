@@ -91,7 +91,7 @@ export function SearchOverlay({
                 onClose();
               }
             }}
-            placeholder="Search (*.iso, >1gb)"
+            placeholder="Search"
             aria-label="Search files"
           />
           {(searchText || hasFilterChip) && (

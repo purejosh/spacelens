@@ -1327,10 +1327,6 @@ fn copy_file_resumable(
     Ok(())
 }
 
-fn copy_tree_streaming(src: &Path, dst: &Path, tracker: &mut CopyTracker<'_>) -> Result<(), String> {
-    copy_tree_resumable(src, dst, tracker, None)
-}
-
 fn copy_tree_resumable(
     src: &Path,
     dst: &Path,
@@ -1904,6 +1900,63 @@ pub fn restore_item<F>(
     conflict_mode: RestoreConflictMode,
     custom_dest_dir: Option<&str>,
     cancel: &AtomicBool,
+    on_progress: F,
+) -> Result<RestoreResponse, String>
+where
+    F: FnMut(ArchiveProgress),
+{
+    let pause = AtomicBool::new(false);
+    restore_item_resumable(
+        db_path,
+        item_id,
+        conflict_mode,
+        custom_dest_dir,
+        cancel,
+        &pause,
+        on_progress,
+    )
+}
+
+/// Remove a paused restore's local `.spacelens_part` staging path and checkpoint rows
+/// while leaving the archived copy untouched on the target root.
+pub fn discard_restore_partial(
+    db_path: &Path,
+    item_id: &str,
+    custom_dest_dir: Option<&str>,
+) -> Result<(), String> {
+    let conn = open_db(db_path)?;
+    let (source_path, rel): (String, String) = conn
+        .query_row(
+            "SELECT source_path, target_relative_path FROM archived_items WHERE id = ?1",
+            params![item_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| "Archived item not found".to_string())?;
+
+    let dest = if let Some(dir) = custom_dest_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        let base_name = Path::new(&rel)
+            .file_name()
+            .ok_or_else(|| "Invalid archived filename".to_string())?;
+        PathBuf::from(dir).join(base_name)
+    } else {
+        PathBuf::from(&source_path)
+    };
+    let part_dest = part_sibling(&dest);
+    let _ = remove_path_if_exists(&part_dest);
+    let _ = conn.execute("DELETE FROM transfer_checkpoints WHERE item_id = ?1", params![item_id]);
+    let _ = conn.execute("DELETE FROM transfer_files WHERE item_id = ?1", params![item_id]);
+    Ok(())
+}
+
+/// Pause/resume-capable restore. Reuses `transfer_checkpoints`, `transfer_files`, and
+/// `<dest>.spacelens_part` so large restores can pause safely while the archive copy stays intact.
+pub fn restore_item_resumable<F>(
+    db_path: &Path,
+    item_id: &str,
+    conflict_mode: RestoreConflictMode,
+    custom_dest_dir: Option<&str>,
+    cancel: &AtomicBool,
+    pause: &AtomicBool,
     mut on_progress: F,
 ) -> Result<RestoreResponse, String>
 where
@@ -1974,9 +2027,25 @@ where
         return Err("Merge is only supported for folders".into());
     }
 
-    let (expected_bytes, expected_files, _) = measure_tree(&archive_src)?;
+    let (expected_bytes, expected_files, is_dir) = measure_tree(&archive_src)?;
+    let source_mtime_ms = fs::metadata(&archive_src).map(|m| file_mtime_ms(&m)).unwrap_or(0);
+    let checkpoint: Option<StoredCheckpoint> = conn
+        .query_row(
+            "SELECT source_size, source_mtime_ms, bytes_copied, tail_sha256
+             FROM transfer_checkpoints WHERE item_id = ?1",
+            params![item_id],
+            |r| {
+                Ok(StoredCheckpoint {
+                    source_size: r.get::<_, i64>(0)?.max(0) as u64,
+                    source_mtime_ms: r.get::<_, i64>(1)?.max(0) as u64,
+                    bytes_copied: r.get::<_, i64>(2)?.max(0) as u64,
+                    tail_sha256: r.get(3)?,
+                })
+            },
+        )
+        .ok();
+
     let now = Instant::now();
-    let no_pause = AtomicBool::new(false);
     let mut tracker = CopyTracker {
         item_id,
         op: "restore",
@@ -1991,7 +2060,7 @@ where
         last_speed_bytes: 0,
         speed_bps: 0.0,
         cancel,
-        pause: &no_pause,
+        pause,
         on_progress: &mut on_progress,
     };
     tracker.emit(true);
@@ -2000,28 +2069,61 @@ where
         merge_tree_verified(&archive_src, &dest, &mut tracker)?;
     } else {
         let part_dest = part_sibling(&dest);
-        let _ = remove_path_if_exists(&part_dest);
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create restore parent folder: {e}"))?;
         }
-        if let Err(err) = copy_tree_streaming(&archive_src, &part_dest, &mut tracker) {
-            let _ = remove_path_if_exists(&part_dest);
+        let mut resume_ctx = ResumeCtx {
+            conn: &conn,
+            item_id,
+            is_single_file: !is_dir,
+            source_size: expected_bytes,
+            source_mtime_ms,
+            checkpoint,
+            last_db_save: Instant::now(),
+            paused_tail_hex: None,
+        };
+        if let Err(err) = copy_tree_resumable(&archive_src, &part_dest, &mut tracker, Some(&mut resume_ctx)) {
+            if tracker.is_cancelled() {
+                let _ = remove_path_if_exists(&part_dest);
+                let _ = conn.execute("DELETE FROM transfer_checkpoints WHERE item_id = ?1", params![item_id]);
+                let _ = conn.execute("DELETE FROM transfer_files WHERE item_id = ?1", params![item_id]);
+            } else if tracker.is_paused() || tracker.bytes_copied > 0 {
+                // Keep `.spacelens_part` and checkpoint so the user can resume seamlessly.
+                let tail_hex = resume_ctx.paused_tail_hex.clone();
+                resume_ctx.save_progress(
+                    tracker.bytes_copied,
+                    tracker.files_copied,
+                    tail_hex.as_deref(),
+                );
+            } else {
+                let _ = remove_path_if_exists(&part_dest);
+                let _ = conn.execute("DELETE FROM transfer_checkpoints WHERE item_id = ?1", params![item_id]);
+                let _ = conn.execute("DELETE FROM transfer_files WHERE item_id = ?1", params![item_id]);
+            }
             return Err(err);
         }
         if let Err(err) = tracker.check_cancel() {
-            let _ = remove_path_if_exists(&part_dest);
+            if tracker.is_cancelled() {
+                let _ = remove_path_if_exists(&part_dest);
+                let _ = conn.execute("DELETE FROM transfer_checkpoints WHERE item_id = ?1", params![item_id]);
+                let _ = conn.execute("DELETE FROM transfer_files WHERE item_id = ?1", params![item_id]);
+            }
             return Err(err);
         }
         let (copied_bytes, copied_files, _) = match measure_tree(&part_dest) {
             Ok(v) => v,
             Err(err) => {
                 let _ = remove_path_if_exists(&part_dest);
+                let _ = conn.execute("DELETE FROM transfer_checkpoints WHERE item_id = ?1", params![item_id]);
+                let _ = conn.execute("DELETE FROM transfer_files WHERE item_id = ?1", params![item_id]);
                 return Err(err);
             }
         };
         if copied_files != expected_files || copied_bytes != expected_bytes {
             let _ = remove_path_if_exists(&part_dest);
+            let _ = conn.execute("DELETE FROM transfer_checkpoints WHERE item_id = ?1", params![item_id]);
+            let _ = conn.execute("DELETE FROM transfer_files WHERE item_id = ?1", params![item_id]);
             return Err(format!(
                 "Restore verification failed (expected {expected_files} files / {expected_bytes} bytes, got {copied_files} files / {copied_bytes} bytes). Archive copy was preserved."
             ));
@@ -2052,6 +2154,8 @@ where
     // Delete archived copy, prune empty scaffold folders, and remove tracking DB record.
     let _ = remove_path_if_exists(&archive_src);
     prune_empty_archive_parents(&archive_src, &target_root);
+    let _ = conn.execute("DELETE FROM transfer_checkpoints WHERE item_id = ?1", params![item_id]);
+    let _ = conn.execute("DELETE FROM transfer_files WHERE item_id = ?1", params![item_id]);
     conn.execute("DELETE FROM archived_items WHERE id = ?1", params![item_id])
         .map_err(|e| format!("Restored files, but failed to remove DB record: {e}"))?;
 
@@ -2641,6 +2745,85 @@ mod tests {
         assert!(!src_dir.exists());
         assert_eq!(fs::read(Path::new(&done.target_full_path).join("a.bin")).unwrap(), data_a);
         assert_eq!(fs::read(Path::new(&done.target_full_path).join("b.bin")).unwrap(), data_b);
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn resumes_large_single_file_restore_and_discards_partial() {
+        let ws = temp_workspace("resume_restore");
+        let db = ws.join("spacelens.db");
+        let root = ws.join("nas_root");
+        let src_file = ws.join("game_pack.bin");
+        fs::create_dir_all(&root).unwrap();
+        let data = make_pattern_bytes(6 * 1024 * 1024 + 77);
+        fs::write(&src_file, &data).unwrap();
+
+        let tgt = add_target(&db, "NAS", &root.to_string_lossy()).unwrap();
+        let cancel = AtomicBool::new(false);
+        let pause = AtomicBool::new(false);
+        let archived = archive_item_resumable(
+            &db,
+            &src_file.to_string_lossy(),
+            &tgt.id,
+            &cancel,
+            &pause,
+            |_| {},
+        )
+        .unwrap();
+        assert!(!src_file.exists());
+
+        // Stage a verified 5 MiB partial restore file + checkpoint.
+        let saved_bytes: usize = 5 * 1024 * 1024;
+        let part_dest = part_sibling(&src_file);
+        fs::write(&part_dest, &data[..saved_bytes]).unwrap();
+        let archive_meta = fs::metadata(&archived.target_full_path).unwrap();
+        let archive_mtime = file_mtime_ms(&archive_meta);
+        let mut h = Sha256::new();
+        h.update(&data[saved_bytes - (TAIL_HASH_SIZE as usize)..saved_bytes]);
+        let tail_hex = sha256_hex(&h.finalize());
+
+        let conn = open_db(&db).unwrap();
+        conn.execute(
+            "INSERT INTO transfer_checkpoints
+             (item_id, source_size, source_mtime_ms, bytes_copied, files_copied, tail_sha256, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, 1000)",
+            params![archived.id, data.len() as i64, archive_mtime as i64, saved_bytes as i64, tail_hex],
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut max_resumed = 0u64;
+        let resp = restore_item_resumable(
+            &db,
+            &archived.id,
+            RestoreConflictMode::FailIfExists,
+            None,
+            &cancel,
+            &pause,
+            |p| max_resumed = max_resumed.max(p.resumed_from_bytes),
+        )
+        .unwrap();
+        assert!(matches!(resp, RestoreResponse::Restored { .. }));
+        assert!(max_resumed >= saved_bytes as u64, "restore should resume from verified offset");
+        assert_eq!(fs::read(&src_file).unwrap(), data);
+        assert!(!Path::new(&archived.target_full_path).exists());
+        assert!(list_archived_items(&db).unwrap().is_empty());
+
+        // Verify discard_restore_partial cleans staged `.spacelens_part` without deleting archive.
+        let archived2 = archive_item_resumable(
+            &db,
+            &src_file.to_string_lossy(),
+            &tgt.id,
+            &cancel,
+            &pause,
+            |_| {},
+        )
+        .unwrap();
+        fs::write(&part_dest, b"partial").unwrap();
+        discard_restore_partial(&db, &archived2.id, None).unwrap();
+        assert!(!part_dest.exists());
+        assert!(Path::new(&archived2.target_full_path).exists());
 
         let _ = fs::remove_dir_all(&ws);
     }

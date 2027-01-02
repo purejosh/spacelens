@@ -40,7 +40,7 @@ const STANDARD_COPY: ThemeCopy = {
   archiveTitle: 'Archive',
   scan: 'Scan',
   scanning: 'Scanning…',
-  searchPlaceholder: 'Search (*.iso, >1gb)',
+  searchPlaceholder: 'Search',
   activeTransfers: 'Active Transfers',
   archiveTo: 'Archive to',
   restore: 'Restore',

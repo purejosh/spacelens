@@ -365,7 +365,7 @@ export function TopBar({
           <button
             type="button"
             id="open-search-btn"
-            className={`search-trigger-btn ${searchText.trim() || hasActiveFilter ? 'active' : ''}`}
+            className={`search-trigger-btn ${searchText.trim() || hasActiveFilter ? 'active' : 'idle'}`}
             onClick={onOpenSearch}
             title="Search files (/ or Ctrl+K)"
             aria-label="Search files"
@@ -375,10 +375,7 @@ export function TopBar({
               <span className="search-trigger-query mono">{searchText.trim()}</span>
             ) : hasActiveFilter ? (
               <span className="search-trigger-label">Filtered</span>
-            ) : (
-              <span className="search-trigger-label">Search</span>
-            )}
-            {!searchText.trim() && !hasActiveFilter && <span className="kbd-hint hide-sm">/</span>}
+            ) : null}
           </button>
           {(searchText.trim() || hasActiveFilter) && (
             <button

@@ -11,6 +11,7 @@ import type {
   FileCategory,
   FlatFileEntry,
   LayoutMode,
+  PausedRestore,
   RestoreConflictMode,
   ScanProgress,
   ScanResult,
@@ -24,6 +25,7 @@ import {
   cancelArchiveTransfer,
   detectFallbackPlatform,
   discardInterruptedArchive,
+  discardRestorePartial,
   fetchDrives,
   fetchPlatform,
   fetchSystemAccentColor,
@@ -187,6 +189,7 @@ export function App() {
   const [archiveTargets, setArchiveTargets] = useState<ArchiveTarget[]>([]);
   const [archivedItems, setArchivedItems] = useState<ArchivedItem[]>([]);
   const [activeTransfers, setActiveTransfers] = useState<Record<string, ArchiveProgress>>({});
+  const [pausedRestores, setPausedRestores] = useState<Record<string, PausedRestore>>({});
   const [isRefreshingArchive, setIsRefreshingArchive] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [archiveSettingsOpen, setArchiveSettingsOpen] = useState(false);
@@ -814,20 +817,28 @@ export function App() {
   const runRestore = useCallback(
     async (item: ArchivedItem, mode: RestoreConflictMode, customDestDir?: string) => {
       const key = `restore:${item.id}`;
+      let lastProgress: ArchiveProgress = {
+        itemId: item.id,
+        op: 'restore',
+        itemPath: item.sourcePath,
+        bytesCopied: 0,
+        totalBytes: item.sizeBytes,
+        filesCopied: 0,
+        totalFiles: item.fileCount,
+      };
+      setPausedRestores((prev) => {
+        if (!prev[item.id]) return prev;
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
       setActiveTransfers((prev) => ({
         ...prev,
-        [key]: {
-          itemId: item.id,
-          op: 'restore',
-          itemPath: item.sourcePath,
-          bytesCopied: 0,
-          totalBytes: item.sizeBytes,
-          filesCopied: 0,
-          totalFiles: item.fileCount,
-        },
+        [key]: lastProgress,
       }));
       try {
         const resp = await restoreItem(item.id, mode, customDestDir, (p) => {
+          lastProgress = p;
           setActiveTransfers((prev) => ({
             ...prev,
             [key]: prev[key]?.stopping
@@ -846,8 +857,25 @@ export function App() {
         setArchivedItems((prev) => prev.filter((i) => i.id !== item.id));
         showToast(`Restored to ${resp.restoredPath} (${formatBytes(resp.sizeBytes)})`);
       } catch (err) {
-        showToast(errorText(err, 'Restore failed'));
-        void handleRefreshArchiveHealth();
+        const msg = errorText(err, 'Restore failed');
+        if (msg === 'Restore paused') {
+          setPausedRestores((prev) => ({
+            ...prev,
+            [item.id]: {
+              item,
+              conflictMode: mode,
+              customDestDir,
+              bytesCopied: lastProgress.bytesCopied,
+              totalBytes: lastProgress.totalBytes || item.sizeBytes,
+              filesCopied: lastProgress.filesCopied,
+              totalFiles: lastProgress.totalFiles || item.fileCount,
+            },
+          }));
+          showToast('Restore paused — progress saved for resume');
+        } else {
+          showToast(msg);
+          void handleRefreshArchiveHealth();
+        }
       } finally {
         setActiveTransfers((prev) => {
           const next = { ...prev };
@@ -857,6 +885,30 @@ export function App() {
       }
     },
     [handleRefreshArchiveHealth, showToast],
+  );
+
+  const handleResumePausedRestore = useCallback(
+    (paused: PausedRestore) => {
+      void runRestore(paused.item, paused.conflictMode, paused.customDestDir);
+    },
+    [runRestore],
+  );
+
+  const handleDiscardPausedRestore = useCallback(
+    async (paused: PausedRestore) => {
+      try {
+        await discardRestorePartial(paused.item.id, paused.customDestDir);
+        setPausedRestores((prev) => {
+          const next = { ...prev };
+          delete next[paused.item.id];
+          return next;
+        });
+        showToast('Cancelled restore — partial local files removed, archive copy preserved');
+      } catch (err) {
+        showToast(errorText(err, 'Failed to clean up paused restore'));
+      }
+    },
+    [showToast],
   );
 
   const markTransferStopping = useCallback(
@@ -929,7 +981,7 @@ export function App() {
       if (ok) {
         showToast('Pausing transfer — saving checkpoint…');
       } else {
-        showToast('No active archive transfer found to pause');
+        showToast('No active transfer found to pause');
       }
     },
     [markTransferStopping, showToast],
@@ -954,7 +1006,6 @@ export function App() {
     const entries = Object.values(activeTransfersRef.current);
     let any = false;
     for (const p of entries) {
-      if (p.op !== 'archive') continue;
       markTransferStopping(p.itemId, p.itemPath, 'pausing');
       const ok =
         (p.itemId ? await pauseArchiveTransfer(p.itemId) : false) ||
@@ -1468,8 +1519,10 @@ export function App() {
 
   const copy = useMemo(() => getThemeCopy(theme), [theme]);
   const interruptedCount = useMemo(
-    () => archivedItems.filter((i) => i.status === 'interrupted').length,
-    [archivedItems],
+    () =>
+      archivedItems.filter((i) => i.status === 'interrupted').length +
+      Object.keys(pausedRestores).length,
+    [archivedItems, pausedRestores],
   );
 
   const transferSummary = useMemo(() => {
@@ -1490,7 +1543,12 @@ export function App() {
       if (p.stopping !== 'pausing') allPausing = false;
     }
     const percent = totalBytes > 0 ? Math.min(100, Math.round((bytesCopied / totalBytes) * 100)) : 0;
-    const baseLabel = hasArchive && !hasRestore ? copy.statusTransferring : hasRestore && !hasArchive ? `${copy.restore}…` : copy.statusTransferring;
+    const baseLabel =
+      hasArchive && !hasRestore
+        ? copy.statusTransferring
+        : hasRestore && !hasArchive
+          ? 'Restoring'
+          : copy.statusTransferring;
     const label = allCancelling
       ? copy.cancelling
       : allPausing
@@ -1602,6 +1660,7 @@ export function App() {
             items={archivedItems}
             targets={archiveTargets}
             activeTransfers={activeTransfers}
+            pausedRestores={pausedRestores}
             isRefreshing={isRefreshingArchive}
             copy={copy}
             onRefreshHealth={() => void handleRefreshArchiveHealth()}
@@ -1612,6 +1671,8 @@ export function App() {
             onPauseTransfer={(item) => void handlePauseTransfer(item)}
             onResumeTransfer={(item) => void handleResumeTransfer(item)}
             onDiscardInterrupted={(item) => void handleDiscardInterrupted(item)}
+            onResumePausedRestore={handleResumePausedRestore}
+            onDiscardPausedRestore={(pr) => void handleDiscardPausedRestore(pr)}
             onCancelTransfer={(item) => void handleCancelTransfer(item)}
             onBreakAssociation={(item) => void handleBreakAssociation(item)}
             onCopyPath={(p) => void handleCopyPath(p)}
@@ -1930,12 +1991,15 @@ export function App() {
         <TransfersModal
           activeTransfers={activeTransfers}
           archivedItems={archivedItems}
+          pausedRestores={pausedRestores}
           copy={copy}
           onPauseOne={(p) => void handlePauseOneProgress(p)}
           onCancelOne={(p) => void handleCancelOneProgress(p)}
           onCancelAll={() => void handleCancelAllTransfers()}
           onResumeInterrupted={(item) => void handleResumeTransfer(item)}
           onDiscardInterrupted={(item) => void handleDiscardInterrupted(item)}
+          onResumePausedRestore={handleResumePausedRestore}
+          onDiscardPausedRestore={(pr) => void handleDiscardPausedRestore(pr)}
           onClose={() => setTransfersOpen(false)}
         />
       )}

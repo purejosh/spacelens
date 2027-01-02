@@ -152,6 +152,16 @@ export interface ArchivedItem {
   bytesCopied?: number | null;
 }
 
+export interface PausedRestore {
+  item: ArchivedItem;
+  conflictMode: RestoreConflictMode;
+  customDestDir?: string;
+  bytesCopied: number;
+  totalBytes: number;
+  filesCopied: number;
+  totalFiles: number;
+}
+
 export interface ArchiveProgress {
   itemId?: string;
   op: 'archive' | 'restore';
