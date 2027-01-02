@@ -3,6 +3,13 @@ name: Build Installers
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '.github/FUNDING.yml'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE*'
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
     tags: ['v*']
   workflow_dispatch:
 

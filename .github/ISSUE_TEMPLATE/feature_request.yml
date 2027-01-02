@@ -1,0 +1,44 @@
+name: Feature request
+description: Suggest an improvement, theme idea, or new feature for SpaceLens
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Got an idea to make SpaceLens faster, cleaner, or more useful? Share it below!
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or workflow does this help with?
+      description: Briefly describe what's missing, annoying, or slow today.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Your idea
+      description: How would you like it to work or look?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Scanning / Performance
+        - Treemap / Tree / UI
+        - Search & Filtering
+        - Archive & Restore
+        - Themes & Scaling
+        - Installer / Updates
+        - Other
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Examples, mockups, or extra notes
+      description: Screenshots, references, or alternatives you've considered (optional).
